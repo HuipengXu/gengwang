@@ -1,0 +1,292 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-calligraphy: 'Ma Shan Zheng', 'Kaiti SC', 'STKaiti', 'KaiTi', serif;
+    --font-serif-cn: 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
+    --font-mono-num: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-serif-cn);
+    background-color: #120d09;
+    color: #f2e6cf;
+  }
+}
+
+.font-calligraphy {
+  font-family: var(--font-calligraphy);
+}
+
+.font-serif-cn {
+  font-family: var(--font-serif-cn);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Three Kingdoms ornate lacquer & bronze framing */
+.sgs-frame {
+  background: linear-gradient(180deg, rgba(42, 30, 21, 0.96) 0%, rgba(24, 17, 12, 0.98) 100%);
+  border: 1.5px solid #9d7d47;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 158, 0.25),
+    inset 0 0 18px rgba(0, 0, 0, 0.65),
+    0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+.sgs-frame-active {
+  border-color: #f0c259;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 179, 0.45),
+    0 0 0 1px rgba(240, 194, 89, 0.4),
+    0 0 26px rgba(230, 168, 42, 0.45),
+    0 12px 30px rgba(0, 0, 0, 0.7);
+}
+
+.sgs-frame-target {
+  border-color: #ef4444;
+  box-shadow:
+    inset 0 0 22px rgba(220, 38, 38, 0.35),
+    0 0 0 2px rgba(239, 68, 68, 0.75),
+    0 0 32px rgba(220, 38, 38, 0.55);
+}
+
+.sgs-wood-bar {
+  background: linear-gradient(180deg, #2b1e15 0%, #1b120c 100%);
+  border-bottom: 1.5px solid #7c5e31;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(245, 213, 146, 0.16);
+}
+
+.sgs-seal-btn {
+  background: linear-gradient(180deg, #a6251f 0%, #741512 100%);
+  border: 1.5px solid #e2b866;
+  color: #fff2d6;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 180, 0.35),
+    0 4px 14px rgba(0, 0, 0, 0.6);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 140ms ease, box-shadow 140ms ease;
+}
+
+.sgs-seal-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 238, 195, 0.5),
+    0 6px 20px rgba(184, 41, 36, 0.55);
+}
+
+.sgs-seal-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.98);
+}
+
+.sgs-seal-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
+
+.sgs-bronze-btn {
+  background: linear-gradient(180deg, #3c2c1e 0%, #241911 100%);
+  border: 1px solid #967744;
+  color: #f2e2c2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 224, 160, 0.18), 0 3px 10px rgba(0, 0, 0, 0.5);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease, background 140ms ease;
+}
+
+.sgs-bronze-btn:hover:not(:disabled) {
+  border-color: #e6bf70;
+  background: linear-gradient(180deg, #4b3725 0%, #2e2016 100%);
+  transform: translateY(-1px);
+}
+
+.sgs-gold-btn {
+  background: linear-gradient(180deg, #d89b2b 0%, #996514 100%);
+  border: 1.5px solid #ffebb3;
+  color: #1f1206;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 249, 225, 0.65),
+    0 0 22px rgba(240, 179, 54, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 140ms ease;
+}
+
+.sgs-gold-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+
+/* Signature SGS Animations (compositor-only transform/opacity/filter) */
+@keyframes sgs-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-8px, -2px, 0) rotate(-1.5deg); }
+  30% { transform: translate3d(8px, 3px, 0) rotate(1.5deg); }
+  45% { transform: translate3d(-6px, 2px, 0) rotate(-1deg); }
+  65% { transform: translate3d(5px, -2px, 0) rotate(0.8deg); }
+  80% { transform: translate3d(-3px, 1px, 0); }
+}
+
+@keyframes sgs-stamp-slam {
+  0% { opacity: 0; transform: scale(2.4) rotate(-12deg); }
+  45% { opacity: 1; transform: scale(0.92) rotate(-4deg); }
+  65% { opacity: 1; transform: scale(1.04) rotate(-4deg); }
+  100% { opacity: 0; transform: scale(1.12) translateY(-10px) rotate(-4deg); }
+}
+
+@keyframes sgs-slash-sweep {
+  0% { opacity: 0; transform: translate3d(-35%, -35%, 0) scaleX(0.2) rotate(-32deg); }
+  35% { opacity: 1; transform: translate3d(0%, 0%, 0) scaleX(1.15) rotate(-32deg); }
+  100% { opacity: 0; transform: translate3d(25%, 25%, 0) scaleX(1.3) rotate(-32deg); }
+}
+
+@keyframes sgs-shield-ring {
+  0% { opacity: 0; transform: scale(0.5); }
+  35% { opacity: 0.95; transform: scale(1.05); }
+  100% { opacity: 0; transform: scale(1.45); }
+}
+
+@keyframes sgs-float-num {
+  0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.7); }
+  25% { opacity: 1; transform: translate3d(0, -10px, 0) scale(1.15); }
+  80% { opacity: 1; transform: translate3d(0, -30px, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, -48px, 0) scale(0.95); }
+}
+
+@keyframes sgs-banner-sweep {
+  0% { opacity: 0; transform: translate3d(-120px, 0, 0) scaleY(0.82); }
+  16% { opacity: 1; transform: translate3d(0, 0, 0) scaleY(1); }
+  82% { opacity: 1; transform: translate3d(0, 0, 0) scaleY(1); }
+  100% { opacity: 0; transform: translate3d(90px, 0, 0) scaleY(0.92); }
+}
+
+@keyframes sgs-card-slam {
+  0% { opacity: 0; transform: translate3d(0, 42px, 0) scale(1.22); }
+  55% { opacity: 1; transform: translate3d(0, -4px, 0) scale(0.97); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes sgs-ember-float {
+  0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.7); }
+  30% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate3d(18px, -72px, 0) scale(0.3); }
+}
+
+@keyframes sgs-dash-flow {
+  from { stroke-dashoffset: 48; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes sgs-legend-glow {
+  0%, 100% { box-shadow: 0 0 18px rgba(245, 193, 74, 0.45), inset 0 0 10px rgba(255, 224, 140, 0.35); }
+  50% { box-shadow: 0 0 34px rgba(255, 212, 92, 0.85), inset 0 0 18px rgba(255, 236, 170, 0.65); }
+}
+
+.animate-sgs-shake {
+  animation: sgs-shake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-sgs-stamp {
+  animation: sgs-stamp-slam 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sgs-slash {
+  animation: sgs-slash-sweep 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sgs-shield {
+  animation: sgs-shield-ring 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sgs-float-num {
+  animation: sgs-float-num 1050ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sgs-banner {
+  animation: sgs-banner-sweep 1650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sgs-card-slam {
+  animation: sgs-card-slam 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sgs-dash {
+  stroke-dasharray: 12 12;
+  animation: sgs-dash-flow 550ms linear infinite;
+}
+
+.animate-sgs-legend-glow {
+  animation: sgs-legend-glow 1.8s ease-in-out infinite;
+}
+
+.writing-vertical {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+}
+
+/* 3D Card Flip utilities for Codex & Inspect Modal */
+.sgs-flip-scene {
+  perspective: 1100px;
+}
+
+.sgs-flip-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sgs-flip-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.sgs-flip-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.sgs-flip-back {
+  transform: rotateY(180deg);
+}
+
+/* Custom subtle scrollbars for battle log & codex */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(18, 12, 8, 0.6);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(154, 123, 72, 0.55);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 174, 106, 0.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sgs-shake,
+  .animate-sgs-stamp,
+  .animate-sgs-slash,
+  .animate-sgs-shield,
+  .animate-sgs-float-num,
+  .animate-sgs-banner,
+  .animate-sgs-card-slam,
+  .animate-sgs-dash,
+  .animate-sgs-legend-glow {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

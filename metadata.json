@@ -1,0 +1,6 @@
+{
+  "name": "梗王争霸",
+  "description": "三国杀风格品牌梗策略卡牌对战游戏——选品牌坐镇，出梗攻防，攒热度换传说。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
