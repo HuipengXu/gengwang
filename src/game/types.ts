@@ -66,6 +66,8 @@ export interface PlayerState {
   name: string;
   human: boolean;
   characterId: string;
+  secondaryCharacterId?: string;
+  duoSynergy?: boolean;
   koubei: number;
   maxKoubei: number;
   heat: number;
@@ -91,6 +93,9 @@ export interface PlayerState {
   tight: boolean;
   heatGained: number;
   legendUsed: boolean;
+  mulligansLeft: number;
+  recastUsedThisTurn: boolean;
+  heatDrawUsedThisTurn: boolean;
   marks: string[];
   used: Record<string, boolean>;
   endStep: number;
@@ -183,12 +188,42 @@ export interface MatchMoment {
 }
 
 export type GamePhase = 'start' | 'play' | 'end' | 'discard' | 'over';
-export type Difficulty = 'rookie' | 'normal';
+export type Difficulty = 'rookie' | 'normal' | 'master';
+export type GameMode = 'standard' | 'duo' | 'blitz';
 export type Pace = 'slow' | 'fast';
+
+export type WorldEventId =
+  | '315_night'
+  | 'double_11'
+  | 'traffic_cap'
+  | 'layoff_winter'
+  | 'melon_drop'
+  | 'lie_flat';
+
+export interface WorldEventDef {
+  id: WorldEventId;
+  title: string;
+  tag: string;
+  summary: string;
+  detail: string;
+  accent: 'crimson' | 'gold' | 'jade' | 'azure';
+}
+
+export interface AttackPreview {
+  expectedDamage: number;
+  unblockable: boolean;
+  ignoresArmor: boolean;
+  breaksEquip: boolean;
+  notes: string[];
+}
 
 export interface GameState {
   rng: number;
+  mode: GameMode;
   difficulty: Difficulty;
+  heatMax: number;
+  worldEvent?: WorldEventId;
+  worldEventUsed?: boolean;
   players: PlayerState[];
   current: number;
   deck: CardInstance[];
@@ -219,6 +254,9 @@ export interface GameState {
 export type GameAction =
   | { type: 'end' }
   | { type: 'heat' }
+  | { type: 'mulligan' }
+  | { type: 'recast'; uid: string }
+  | { type: 'heatDraw' }
   | { type: 'discard'; uids: string[] }
   | { type: 'play'; uid: string; targetId?: string; extraUids?: string[] }
   | {

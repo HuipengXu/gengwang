@@ -12,15 +12,21 @@ import {
   activeActorId,
   aliveOthers,
   canExchangeLegend,
+  canHeatDraw,
+  canMulligan,
   canPlayCard,
+  canRecast,
   currentPlayer,
   discardNeeded,
   getCardPlayCost,
   getPlayer,
   getValidTargets,
   handLimit,
+  previewAttackOutcome,
 } from '../game/engine';
+import { GAME_MODES, getWorldEventDef } from '../game/events';
 import { soundEngine } from '../game/sound';
+import type { AchievementDef } from '../game/stats';
 import type {
   CardDef,
   GameAction,
@@ -50,12 +56,15 @@ import {
   SgsCardTile,
 } from './SgsWidgets';
 import {
+  Award,
   BookOpen,
   Clock,
+  Dices,
   Flame,
   Home,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   ScrollText,
   Shield,
@@ -65,6 +74,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 
 const PHASE_STEPS: { key: string; label: string }[] = [
@@ -80,12 +90,14 @@ export const BattleTable: React.FC<{
   pace: Pace;
   paused: boolean;
   muted: boolean;
+  newlyUnlockedAchievements?: AchievementDef[];
   onAction: (action: GameAction) => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onTogglePace: () => void;
   onOpenCodex: () => void;
   onDismissTutorial: () => void;
+  onRematch?: () => void;
   onRestart: () => void;
   onReturnTitle: () => void;
 }> = ({
@@ -93,12 +105,14 @@ export const BattleTable: React.FC<{
   pace,
   paused,
   muted,
+  newlyUnlockedAchievements = [],
   onAction,
   onTogglePause,
   onToggleMute,
   onTogglePace,
   onOpenCodex,
   onDismissTutorial,
+  onRematch,
   onRestart,
   onReturnTitle,
 }) => {
@@ -109,6 +123,7 @@ export const BattleTable: React.FC<{
   const [hoveredTargetId, setHoveredTargetId] = useState<string | null>(null);
   const [hoveredCard, setHoveredCard] = useState<{ def: CardDef; suit?: string; rank?: number } | null>(null);
   const [logOpen, setLogOpen] = useState(false);
+  const [eventDetailOpen, setEventDetailOpen] = useState(false);
   const [inspectItem, setInspectItem] = useState<
     { type: 'card'; def: CardDef } | { type: 'hero'; hero: HeroDef } | null
   >(null);
@@ -137,12 +152,17 @@ export const BattleTable: React.FC<{
   const oppLeft = state.players[1];
   const oppRight = state.players[2];
   const humanHero = getHeroDef(human.characterId);
+  const humanSecondaryHero = human.secondaryCharacterId
+    ? getHeroDef(human.secondaryCharacterId)
+    : null;
+  const activeWorldEvent = getWorldEventDef(state.worldEvent);
+  const modeMeta = GAME_MODES.find((m) => m.id === state.mode) ?? GAME_MODES[0];
   const cur = currentPlayer(state);
   const actorId = activeActorId(state);
   const isHumanTurn = cur.id === human.id && !state.window && !state.over;
   const isHumanWindow = Boolean(state.window && state.window.actorId === human.id && !state.over);
   const isHumanDiscard = isHumanTurn && state.phase === 'discard';
-  const needDiscard = isHumanDiscard ? discardNeeded(human) : 0;
+  const needDiscard = isHumanDiscard ? discardNeeded(human, state) : 0;
 
   // Reset transient selections when state advances
   useEffect(() => {
@@ -358,23 +378,38 @@ export const BattleTable: React.FC<{
     [selectedUid, human.hand]
   );
 
+  const selectedCardPlayable = Boolean(
+    selectedCard && isHumanTurn && state.phase === 'play' && canPlayCard(state, selectedCard.uid)
+  );
+  const selectedCardRecastable = Boolean(
+    selectedCard && isHumanTurn && state.phase === 'play' && canRecast(state, selectedCard.uid)
+  );
   const selectedCost = selectedCard ? getCardPlayCost(human, selectedCard.defId) : 0;
   const selectedNeedsTarget = selectedCard ? needsTarget(selectedCard.defId) : false;
   const validTargets = useMemo(() => {
     if (isHumanWindow && state.window?.kind === 'pickPlayer') {
       return state.window.playerIds;
     }
-    if (!selectedCard || !isHumanTurn || state.phase !== 'play') return [];
+    if (!selectedCard || !selectedCardPlayable) return [];
     if (costUids.length < selectedCost) return [];
     return getValidTargets(state, selectedCard.uid);
-  }, [isHumanWindow, state, selectedCard, isHumanTurn, costUids.length, selectedCost]);
+  }, [isHumanWindow, state, selectedCard, selectedCardPlayable, costUids.length, selectedCost]);
 
   const canConfirmPlay =
     Boolean(selectedCard) &&
-    isHumanTurn &&
-    state.phase === 'play' &&
+    selectedCardPlayable &&
     costUids.length === selectedCost &&
     !selectedNeedsTarget;
+
+  const leftPreview = useMemo(() => {
+    if (!selectedCard || !selectedCardPlayable || !validTargets.includes(oppLeft.id)) return null;
+    return previewAttackOutcome(state, human.id, oppLeft.id, selectedCard.defId);
+  }, [selectedCard, selectedCardPlayable, validTargets, state, human.id, oppLeft.id]);
+
+  const rightPreview = useMemo(() => {
+    if (!selectedCard || !selectedCardPlayable || !validTargets.includes(oppRight.id)) return null;
+    return previewAttackOutcome(state, human.id, oppRight.id, selectedCard.defId);
+  }, [selectedCard, selectedCardPlayable, validTargets, state, human.id, oppRight.id]);
 
   const hoverLine: TrajectoryLine | null =
     hoveredTargetId && validTargets.includes(hoveredTargetId)
@@ -416,8 +451,8 @@ export const BattleTable: React.FC<{
       return;
     }
 
-    // If a primary card requiring cost is already selected, clicking another card toggles cost discard
-    if (selectedCard && selectedCard.uid !== uid && selectedCost > 0) {
+    // If a playable card requiring cost is already selected, clicking another card toggles cost discard
+    if (selectedCard && selectedCardPlayable && selectedCard.uid !== uid && selectedCost > 0) {
       if (costUids.includes(uid)) {
         setCostUids((prev) => prev.filter((id) => id !== uid));
         return;
@@ -439,7 +474,7 @@ export const BattleTable: React.FC<{
       return;
     }
 
-    if (canPlayCard(state, uid)) {
+    if (canPlayCard(state, uid) || canRecast(state, uid)) {
       soundEngine.playCardFlick();
       setSelectedUid(uid);
       setCostUids([]);
@@ -454,7 +489,7 @@ export const BattleTable: React.FC<{
       onAction({ type: 'window', targetId, uids: [] });
       return;
     }
-    if (!selectedCard || costUids.length < selectedCost) return;
+    if (!selectedCard || !selectedCardPlayable || costUids.length < selectedCost) return;
     onAction({ type: 'play', uid: selectedCard.uid, targetId, extraUids: costUids });
   };
 
@@ -473,6 +508,9 @@ export const BattleTable: React.FC<{
 
   const tutorialHint = useMemo(() => {
     if (!state.tutorial || !isHumanTurn || state.phase !== 'play') return null;
+    if (selectedCard && !selectedCardPlayable && selectedCardRecastable) {
+      return `「${getCardDef(selectedCard.defId).name}」当前不可直接打出，但可点右侧「重铸」弃 1 摸 1 换新牌！`;
+    }
     if (selectedCard && selectedCost > costUids.length) {
       return `「${getCardDef(selectedCard.defId).name}」需先另选 ${selectedCost - costUids.length} 张手牌作为弃牌代价。`;
     }
@@ -486,9 +524,11 @@ export const BattleTable: React.FC<{
       return '新手指引：先点手牌里带金边的高亮攻击牌（如 Are You OK?），再点击上方对手即可出牌。';
     }
     return '本回合攻击已出过，可继续打出锦囊/装备牌，或点击「结束回合」。';
-  }, [state.tutorial, isHumanTurn, state.phase, selectedCard, selectedCost, costUids.length, selectedNeedsTarget, human.attacksLeft]);
+  }, [state.tutorial, isHumanTurn, state.phase, selectedCard, selectedCardPlayable, selectedCardRecastable, selectedCost, costUids.length, selectedNeedsTarget, human.attacksLeft]);
 
   const exchangeReady = isHumanTurn && canExchangeLegend(state);
+  const mulliganReady = isHumanTurn && canMulligan(state);
+  const heatDrawReady = isHumanTurn && canHeatDraw(state);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#120d09] flex flex-col select-none">
@@ -555,6 +595,9 @@ export const BattleTable: React.FC<{
           </div>
 
           <div className="hidden sm:flex items-center gap-3 text-xs text-[#d6be92] border-l border-[#523d22] pl-4 whitespace-nowrap">
+            <span className="px-1.5 py-0.5 rounded bg-[#2a1a10] border border-[#8e6d39] text-[#ffdf8a] font-semibold">
+              {modeMeta.title}
+            </span>
             <span className="font-mono-num font-bold text-[#ffd670]">
               第 {Math.max(1, state.round)} 轮
             </span>
@@ -562,8 +605,6 @@ export const BattleTable: React.FC<{
             <span>当前：{cur.name}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-num">牌库 {state.deck.length}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-num">弃牌 {state.discard.length}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-num text-[#f0c563]">传说余 {state.legends.length}</span>
           </div>
@@ -667,9 +708,11 @@ export const BattleTable: React.FC<{
           <div className="flex justify-center md:justify-start">
             <OpponentSeat
               player={oppLeft}
+              heatMax={state.heatMax}
               isActiveTurn={actorId === oppLeft.id && !state.over}
               isTargetable={validTargets.includes(oppLeft.id)}
               isTargetSelected={hoveredTargetId === oppLeft.id}
+              attackPreview={leftPreview}
               shaking={Boolean(shakingSeat[oppLeft.id])}
               seatEffect={seatEffects[oppLeft.id]}
               onSelectTarget={() => handleSelectTarget(oppLeft.id)}
@@ -679,8 +722,8 @@ export const BattleTable: React.FC<{
             />
           </div>
 
-          {/* Center Deck Stack + Turn Phase Seal Ribbon */}
-          <div className="hidden md:flex flex-col items-center gap-2 pt-1">
+          {/* Center Deck Stack + Turn Phase Seal Ribbon + World Event Plaque */}
+          <div className="hidden md:flex flex-col items-center gap-2 pt-1 relative">
             {/* Phase Ribbon */}
             <div className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1b120c]/92 border border-[#7d6033] shadow-lg">
               {PHASE_STEPS.map((step) => {
@@ -722,7 +765,7 @@ export const BattleTable: React.FC<{
               </div>
               <div
                 className="relative w-11 h-15 rounded-md overflow-hidden border border-[#f5cb5c] shadow-[2px_3px_0_#3a2709,0_0_12px_rgba(245,203,92,0.35)] shrink-0"
-                title={`传说牌池余 ${state.legends.length} 张（热度满 6 可换）`}
+                title={`传说牌池余 ${state.legends.length} 张（热度满 ${state.heatMax} 可换）`}
               >
                 <img
                   src={ASSETS.cardBackLegend}
@@ -750,15 +793,56 @@ export const BattleTable: React.FC<{
                 </div>
               </div>
             </div>
+
+            {/* Active World Event Plaque (全网热搜事件) */}
+            {activeWorldEvent && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="world-event-plaque"
+                  onClick={() => setEventDetailOpen((v) => !v)}
+                  className="px-3 py-1 rounded-md bg-[#26140d]/95 border border-[#e6a944] text-xs text-[#ffefca] flex items-center gap-1.5 shadow-[0_0_14px_rgba(230,169,68,0.28)] hover:border-[#ffd45c] transition-colors whitespace-nowrap cursor-pointer"
+                  title={activeWorldEvent.detail}
+                >
+                  <Zap className="w-3.5 h-3.5 text-[#ffd45c] shrink-0" />
+                  <span className="font-bold text-[#ffd670]">热搜·{activeWorldEvent.title}</span>
+                  <span className="text-[10px] text-[#d9c196] hidden xl:inline">
+                    {activeWorldEvent.tag}
+                  </span>
+                </button>
+                {eventDetailOpen && (
+                  <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-30 w-68 p-3 rounded-lg bg-[#1a110b]/98 border border-[#d6ab56] shadow-2xl text-left">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-xs font-bold text-[#ffd670]">
+                        【全网热搜 · {activeWorldEvent.title}】
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEventDetailOpen(false)}
+                        aria-label="关闭热搜详情"
+                        className="text-[#bda374] hover:text-[#ffefca] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[#f0e0c0] leading-relaxed">
+                      {activeWorldEvent.detail}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right Opponent */}
           <div className="flex justify-center md:justify-end">
             <OpponentSeat
               player={oppRight}
+              heatMax={state.heatMax}
               isActiveTurn={actorId === oppRight.id && !state.over}
               isTargetable={validTargets.includes(oppRight.id)}
               isTargetSelected={hoveredTargetId === oppRight.id}
+              attackPreview={rightPreview}
               shaking={Boolean(shakingSeat[oppRight.id])}
               seatEffect={seatEffects[oppRight.id]}
               onSelectTarget={() => handleSelectTarget(oppRight.id)}
@@ -979,7 +1063,7 @@ export const BattleTable: React.FC<{
         {isHumanDiscard && (
           <div className="w-full max-w-3xl mb-2 sgs-frame sgs-frame-active rounded-xl px-4 py-2.5 flex items-center justify-between gap-4">
             <span className="text-sm font-bold text-[#ffdf85]">
-              弃牌阶段：手牌超出上限（上限 {handLimit(human)}），请从下方手牌选择 {needDiscard} 张弃置（已选 {discardUids.length}/{needDiscard}）
+              弃牌阶段：手牌超出上限（上限 {handLimit(human, state)}），请从下方手牌选择 {needDiscard} 张弃置（已选 {discardUids.length}/{needDiscard}）
             </span>
             <button
               type="button"
@@ -1153,46 +1237,84 @@ export const BattleTable: React.FC<{
           >
             <SeatVfxOverlay effect={seatEffects[human.id]} />
 
-            <button
-              type="button"
-              onClick={() => setInspectItem({ type: 'hero', hero: humanHero })}
-              aria-label={`查看主将 ${humanHero.name} 技能`}
-              className="relative w-[84px] h-[120px] rounded-lg overflow-hidden border-[1.5px] border-[#d6ab56] bg-[#1a120c] shrink-0 cursor-pointer group"
-            >
-              <img
-                src={getCardImageUrl(humanHero.file)}
-                alt={humanHero.name}
-                referrerPolicy="no-referrer"
-                className={
-                  humanHero.customArt
-                    ? 'w-full h-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.06]'
-                    : 'w-full h-full object-cover object-[56%_22%] scale-[1.58] transition-transform duration-200 group-hover:scale-[1.68]'
-                }
-              />
-              <div className="absolute top-1 left-1">
-                <FactionCrest faction={humanHero.faction} size="sm" />
-              </div>
-              <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-1.5 pt-4 pb-1 text-left">
-                <div className="font-calligraphy text-lg text-[#ffefca] leading-none">
-                  {humanHero.name}
+            <div className="relative w-[86px] h-[120px] shrink-0">
+              <button
+                type="button"
+                onClick={() => setInspectItem({ type: 'hero', hero: humanHero })}
+                aria-label={`查看主将 ${humanHero.name} 技能`}
+                className="relative w-full h-full rounded-lg overflow-hidden border-[1.5px] border-[#d6ab56] bg-[#1a120c] cursor-pointer group"
+              >
+                <img
+                  src={getCardImageUrl(humanHero.file)}
+                  alt={humanHero.name}
+                  referrerPolicy="no-referrer"
+                  className={
+                    humanHero.customArt
+                      ? 'w-full h-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.06]'
+                      : 'w-full h-full object-cover object-[56%_22%] scale-[1.58] transition-transform duration-200 group-hover:scale-[1.68]'
+                  }
+                />
+                <div className="absolute top-1 left-1">
+                  <FactionCrest faction={humanHero.faction} size="sm" />
                 </div>
-              </div>
-            </button>
+                <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-1.5 pt-4 pb-1 text-left">
+                  <div className="font-calligraphy text-lg text-[#ffefca] leading-none truncate">
+                    {humanHero.name}
+                  </div>
+                </div>
+              </button>
+
+              {humanSecondaryHero && (
+                <button
+                  type="button"
+                  onClick={() => setInspectItem({ type: 'hero', hero: humanSecondaryHero })}
+                  aria-label={`查看副将 ${humanSecondaryHero.name} 技能`}
+                  title={`副将 ${humanSecondaryHero.name}【${humanSecondaryHero.skillName}】：${humanSecondaryHero.effect}`}
+                  className="absolute -right-1.5 -top-1.5 w-9 h-9 rounded-md overflow-hidden border-[1.5px] border-[#ffd45c] bg-[#1a120c] shadow-lg cursor-pointer hover:scale-110 transition-transform z-10"
+                >
+                  <img
+                    src={getCardImageUrl(humanSecondaryHero.file)}
+                    alt={humanSecondaryHero.name}
+                    referrerPolicy="no-referrer"
+                    className={
+                      humanSecondaryHero.customArt
+                        ? 'w-full h-full object-cover object-top'
+                        : 'w-full h-full object-cover object-[56%_22%] scale-[1.5]'
+                    }
+                  />
+                </button>
+              )}
+            </div>
 
             <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-xs font-bold text-[#f2c462] truncate">
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setInspectItem({ type: 'hero', hero: humanHero })}
+                  className="text-xs font-bold text-[#f2c462] hover:text-[#fff2d4] whitespace-nowrap cursor-pointer"
+                >
                   【{humanHero.skillName}】
-                </span>
-                <span className="font-mono-num text-[11px] text-[#bda374] whitespace-nowrap">
-                  上限 {handLimit(human)} · 攻 {human.attacksLeft}
+                </button>
+                {humanSecondaryHero && (
+                  <button
+                    type="button"
+                    onClick={() => setInspectItem({ type: 'hero', hero: humanSecondaryHero })}
+                    className="text-[11px] font-bold text-[#ffd670] hover:text-[#fff2d4] whitespace-nowrap cursor-pointer"
+                  >
+                    【{humanSecondaryHero.skillName}】
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5">
+                <GouyuBar current={human.koubei} max={human.maxKoubei} size="sm" />
+                <span className="font-mono-num text-[11px] text-[#bda374] whitespace-nowrap shrink-0">
+                  上限 {handLimit(human, state)} · 攻 {human.attacksLeft}
                 </span>
               </div>
 
-              <GouyuBar current={human.koubei} max={human.maxKoubei} size="md" />
-
               <div className="flex items-center justify-between gap-2">
-                <HeatGauge heat={human.heat} compact />
+                <HeatGauge heat={human.heat} max={state.heatMax} compact />
                 {exchangeReady && (
                   <button
                     type="button"
@@ -1207,6 +1329,12 @@ export const BattleTable: React.FC<{
 
               {/* Active Buffs / Equips / Delayed */}
               <div className="flex flex-wrap items-center gap-1 text-[10px] min-h-[20px]">
+                {human.duoSynergy && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#78350f] border border-[#ffd45c] text-[#fef3c7] font-bold flex items-center gap-0.5">
+                    <Sparkles className="w-2.5 h-2.5 text-[#ffd45c]" />
+                    珠联璧合
+                  </span>
+                )}
                 {human.attackBonus > 0 && (
                   <span className="px-1.5 py-0.5 rounded bg-[#7f1d1d] border border-[#f87171] text-[#fee2e2] font-semibold">
                     伤害+{human.attackBonus}
@@ -1273,7 +1401,17 @@ export const BattleTable: React.FC<{
                     (isHumanTurn &&
                       state.phase === 'play' &&
                       (canPlayCard(state, card.uid) ||
-                        Boolean(selectedCard && selectedCard.uid !== card.uid && selectedCost > 0)));
+                        Boolean(
+                          selectedCard &&
+                            selectedCardPlayable &&
+                            selectedCard.uid !== card.uid &&
+                            selectedCost > 0
+                        )));
+                  const isRecastOnly =
+                    !isPlayable &&
+                    isHumanTurn &&
+                    state.phase === 'play' &&
+                    canRecast(state, card.uid);
                   const isSelected = selectedUid === card.uid;
                   const isCostSelected =
                     costUids.includes(card.uid) || discardUids.includes(card.uid);
@@ -1292,7 +1430,7 @@ export const BattleTable: React.FC<{
                         selected={isSelected}
                         costSelected={isCostSelected}
                         playable={isPlayable}
-                        dimmed={!isPlayable && !isSelected && !isCostSelected}
+                        dimmed={!isPlayable && !isSelected && !isCostSelected && !isRecastOnly}
                         size="md"
                         onClick={() => handleHandCardClick(card.uid)}
                         onMouseEnter={() =>
@@ -1307,27 +1445,41 @@ export const BattleTable: React.FC<{
             )}
           </div>
 
-          {/* RIGHT: Action Seals */}
-          <div className="flex lg:flex-col items-stretch justify-end gap-2 w-full lg:w-[144px] shrink-0 pb-1">
+          {/* RIGHT: Action Seals + Three Kingdoms Hand Controls (手气卡 / 重铸 / 买热搜) */}
+          <div className="flex flex-wrap lg:flex-col items-stretch justify-end gap-1.5 w-full lg:w-[152px] shrink-0 pb-1">
             {selectedCard && isHumanTurn && state.phase === 'play' && (
               <>
-                {canConfirmPlay ? (
+                {selectedCardPlayable ? (
+                  canConfirmPlay ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAction({ type: 'play', uid: selectedCard.uid, extraUids: costUids })
+                      }
+                      className="sgs-gold-btn flex-1 lg:flex-none py-2 px-3 rounded-lg text-sm font-bold tracking-widest flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Swords className="w-4 h-4" />
+                      <span>打出此牌</span>
+                    </button>
+                  ) : (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-[#231710] border border-[#8e6d39] text-[11px] text-[#f5da9d] text-center leading-snug">
+                      {selectedCost > costUids.length
+                        ? `请再选 ${selectedCost - costUids.length} 张弃牌`
+                        : '请点击上方对手'}
+                    </div>
+                  )
+                ) : null}
+
+                {selectedCardRecastable && (
                   <button
                     type="button"
-                    onClick={() =>
-                      onAction({ type: 'play', uid: selectedCard.uid, extraUids: costUids })
-                    }
-                    className="sgs-gold-btn flex-1 lg:flex-none py-2.5 px-4 rounded-lg text-sm font-bold tracking-widest flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    onClick={() => onAction({ type: 'recast', uid: selectedCard.uid })}
+                    title="每回合限 1 次：弃置此牌并重摸 1 张新牌"
+                    className="sgs-bronze-btn py-1.5 px-3 rounded-lg text-xs font-bold text-[#ffd670] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer border-[#c99b49]"
                   >
-                    <Swords className="w-4 h-4" />
-                    <span>打出此牌</span>
+                    <RefreshCw className="w-3.5 h-3.5 text-[#f0c563]" />
+                    <span>重铸换1牌</span>
                   </button>
-                ) : (
-                  <div className="px-2.5 py-2 rounded-lg bg-[#231710] border border-[#8e6d39] text-[11px] text-[#f5da9d] text-center leading-snug">
-                    {selectedCost > costUids.length
-                      ? `请再选 ${selectedCost - costUids.length} 张弃牌`
-                      : '请点击上方对手'}
-                  </div>
                 )}
 
                 <button
@@ -1336,18 +1488,42 @@ export const BattleTable: React.FC<{
                     setSelectedUid(null);
                     setCostUids([]);
                   }}
-                  className="sgs-bronze-btn py-2 px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  className="sgs-bronze-btn py-1.5 px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
                 >
                   取消选择
                 </button>
               </>
             )}
 
+            {mulliganReady && !selectedCard && (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'mulligan' })}
+                title="首轮出牌前免费重换全部起手手牌"
+                className="sgs-bronze-btn py-2 px-3 rounded-lg text-xs font-bold text-[#ffdf85] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer border-[#c99b49]"
+              >
+                <Dices className="w-3.5 h-3.5 text-[#f0c563]" />
+                <span>手气卡 ({human.mulligansLeft})</span>
+              </button>
+            )}
+
+            {heatDrawReady && !selectedCard && (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'heatDraw' })}
+                title="每回合限 1 次：消耗 2 点热度，立刻摸 2 张牌"
+                className="sgs-bronze-btn py-2 px-3 rounded-lg text-xs font-bold text-[#ffb86b] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer border-[#b86730]"
+              >
+                <Flame className="w-3.5 h-3.5 text-[#fb923c]" />
+                <span>买热搜摸2 (2热)</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={!isHumanTurn || state.phase !== 'play'}
               onClick={() => onAction({ type: 'end' })}
-              className="sgs-seal-btn flex-1 lg:flex-none py-3 px-4 rounded-lg text-sm font-bold tracking-[0.15em] whitespace-nowrap cursor-pointer"
+              className="sgs-seal-btn flex-1 lg:flex-none py-2.5 px-4 rounded-lg text-sm font-bold tracking-[0.15em] whitespace-nowrap cursor-pointer"
             >
               结束回合
             </button>
@@ -1509,8 +1685,27 @@ export const BattleTable: React.FC<{
                   </div>
                 </div>
 
+                {newlyUnlockedAchievements.length > 0 && (
+                  <div className="text-left mb-4 px-3.5 py-2.5 rounded-lg bg-[#24160b] border border-[#f0c563]">
+                    <div className="text-[11px] font-bold text-[#ffd670] mb-1.5 flex items-center gap-1.5">
+                      <Award className="w-3.5 h-3.5" />
+                      <span>本局新解锁梗王勋章！</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {newlyUnlockedAchievements.map((ach) => (
+                        <span
+                          key={ach.id}
+                          className="px-2 py-1 rounded bg-[#8f1f1a]/85 border border-[#ffd45c] text-xs font-bold text-[#fff2d4]"
+                        >
+                          【{ach.title}】{ach.desc}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {state.moments.length > 0 && (
-                  <div className="text-left mb-6 px-3.5 py-2.5 rounded-lg bg-[#1a120c] border border-[#45331d]">
+                  <div className="text-left mb-5 px-3.5 py-2.5 rounded-lg bg-[#1a120c] border border-[#45331d]">
                     <div className="text-[11px] text-[#b39869] mb-1.5">本局名场面</div>
                     <div className="space-y-1 text-xs text-[#ecdab5]">
                       {state.moments.slice(-4).map((m, idx) => (
@@ -1522,19 +1717,28 @@ export const BattleTable: React.FC<{
                   </div>
                 )}
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {onRematch && (
+                    <button
+                      type="button"
+                      data-start="true"
+                      onClick={onRematch}
+                      className="sgs-seal-btn flex-1 py-3 px-4 rounded-lg text-sm font-bold tracking-widest whitespace-nowrap cursor-pointer"
+                    >
+                      原阵容再战
+                    </button>
+                  )}
                   <button
                     type="button"
-                    data-start="true"
                     onClick={onRestart}
-                    className="sgs-seal-btn flex-1 py-3 rounded-lg text-sm font-bold tracking-widest cursor-pointer"
+                    className="sgs-bronze-btn flex-1 py-3 px-4 rounded-lg text-sm font-semibold whitespace-nowrap cursor-pointer"
                   >
-                    再战一局
+                    重选武将
                   </button>
                   <button
                     type="button"
                     onClick={onReturnTitle}
-                    className="sgs-bronze-btn flex-1 py-3 rounded-lg text-sm font-semibold cursor-pointer"
+                    className="sgs-bronze-btn py-3 px-4 rounded-lg text-sm font-semibold whitespace-nowrap cursor-pointer"
                   >
                     返回首页
                   </button>

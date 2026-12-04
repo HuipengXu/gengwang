@@ -234,21 +234,22 @@ export const GouyuBar: React.FC<{
   );
 };
 
-/** 6-orb bronze & ember Heat Gauge (热度槽) */
-export const HeatGauge: React.FC<{ heat: number; compact?: boolean }> = ({
+/** Dynamic orb bronze & ember Heat Gauge (热度槽) */
+export const HeatGauge: React.FC<{ heat: number; max?: number; compact?: boolean }> = ({
   heat,
+  max = 6,
   compact = false,
 }) => {
-  const ready = heat >= 6;
+  const ready = heat >= max;
   return (
     <div
       className="flex items-center gap-1"
-      aria-label={`热度 ${heat}/6`}
-      title={`热度 ${heat}/6（满 6 点可兑换传说牌）`}
+      aria-label={`热度 ${heat}/${max}`}
+      title={`热度 ${heat}/${max}（满 ${max} 点可兑换传说牌）`}
     >
       <span className="text-[11px] text-[#c9ae7e] whitespace-nowrap mr-0.5">热度</span>
       <div className="flex items-center gap-1">
-        {Array.from({ length: 6 }, (_, i) => {
+        {Array.from({ length: max }, (_, i) => {
           const lit = i < heat;
           return (
             <span
@@ -271,7 +272,7 @@ export const HeatGauge: React.FC<{ heat: number; compact?: boolean }> = ({
           ready ? 'text-[#ffd96b]' : 'text-[#d8be8f]'
         }`}
       >
-        {heat}/6
+        {heat}/{max}
       </span>
     </div>
   );

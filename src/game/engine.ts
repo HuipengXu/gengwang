@@ -9,11 +9,14 @@ import {
   LEGEND_CARDS,
   needsTarget,
 } from './cards';
+import { getWorldEventDef, pickNextWorldEvent } from './events';
 import type {
+  AttackPreview,
   CardInstance,
   Difficulty,
   FxEvent,
   GameAction,
+  GameMode,
   GameState,
   LogEntry,
   PlayerState,
@@ -107,6 +110,10 @@ export function aliveOthers(state: GameState, id: string): PlayerState[] {
   return alivePlayers(state).filter((p) => p.id !== id);
 }
 
+export function hasHero(player: PlayerState, heroId: string): boolean {
+  return player.characterId === heroId || player.secondaryCharacterId === heroId;
+}
+
 export function hasEquip(player: PlayerState, defId: string): boolean {
   return player.equips.some((c) => c.defId === defId);
 }
@@ -115,20 +122,27 @@ export function countEquip(player: PlayerState, defId: string): number {
   return player.equips.filter((c) => c.defId === defId).length;
 }
 
-export function handLimit(player: PlayerState): number {
+export function handLimit(player: PlayerState, state?: GameState): number {
+  const eventMod =
+    state?.worldEvent === 'double_11'
+      ? 1
+      : state?.worldEvent === 'layoff_winter'
+        ? -1
+        : 0;
   return Math.max(
     0,
     player.koubei +
-      (player.characterId === 'moutai' ? 1 : 0) +
+      (hasHero(player, 'moutai') ? 1 : 0) +
       countEquip(player, '42') * 2 +
       countEquip(player, '75') -
       countEquip(player, '38') -
-      (player.tight ? 1 : 0)
+      (player.tight ? 1 : 0) +
+      eventMod
   );
 }
 
-export function discardNeeded(player: PlayerState): number {
-  return Math.max(0, player.hand.length - handLimit(player));
+export function discardNeeded(player: PlayerState, state?: GameState): number {
+  return Math.max(0, player.hand.length - handLimit(player, state));
 }
 
 export function getCardPlayCost(player: PlayerState, defId: string): number {
@@ -231,15 +245,22 @@ function hasMark(player: PlayerState, mark: string): boolean {
 }
 
 function gainHeat(state: GameState, player: PlayerState, amount: number, reason: string): void {
-  const actual = Math.min(2 - player.heatGained, 6 - player.heat, amount);
+  const cap = state.heatMax || 6;
+  const actual = Math.min(2 - player.heatGained, cap - player.heat, amount);
   if (actual <= 0) return;
   player.heat += actual;
   player.heatGained += actual;
-  addLog(state, `${player.name} 热度 +${actual}（${reason}），当前 ${player.heat}/6。`, 'skill');
+  addLog(state, `${player.name} 热度 +${actual}（${reason}），当前 ${player.heat}/${cap}。`, 'skill');
 }
 
-function triggerSkillFx(state: GameState, player: PlayerState, skillName?: string): void {
-  const hero = getHeroDef(player.characterId);
+function triggerSkillFx(
+  state: GameState,
+  player: PlayerState,
+  skillName?: string,
+  heroId?: string
+): void {
+  const resolvedHeroId = heroId ?? player.characterId;
+  const hero = getHeroDef(resolvedHeroId);
   emitFx(state, {
     type: 'skill',
     sourceId: player.id,
@@ -248,7 +269,7 @@ function triggerSkillFx(state: GameState, player: PlayerState, skillName?: strin
     amount: 0,
     label: skillName ?? hero.skillName,
     quote: hero.flavor,
-    characterId: player.characterId,
+    characterId: resolvedHeroId,
   });
 }
 
@@ -270,20 +291,20 @@ function triggerCombo(state: GameState, player: PlayerState, comboKey: string, c
 }
 
 function triggerBydSkill(state: GameState, actor: PlayerState, reason: string): void {
-  if (!actor.alive || actor.characterId !== 'byd' || actor.used.byd) return;
+  if (!actor.alive || !hasHero(actor, 'byd') || actor.used.byd) return;
   actor.used.byd = true;
   actor.attacksLeft += 1;
-  triggerSkillFx(state, actor, '掀桌卷王');
+  triggerSkillFx(state, actor, '掀桌卷王', 'byd');
   addMoment(state, 'skill', `${actor.name} 发动「掀桌卷王」`);
   addLog(state, `${actor.name} 发动「掀桌卷王」（${reason}）：摸 1 张牌且本回合攻击次数 +1！`, 'skill');
   drawCards(state, actor, 1);
 }
 
 function triggerStarbucksSkill(state: GameState, source: PlayerState | undefined, reason: string): void {
-  if (!source || !source.alive || source.characterId !== 'starbucks' || source.used.starbucks) return;
+  if (!source || !source.alive || !hasHero(source, 'starbucks') || source.used.starbucks) return;
   source.used.starbucks = true;
   source.attackBonus += 1;
-  triggerSkillFx(state, source, '中杯是大杯');
+  triggerSkillFx(state, source, '中杯是大杯', 'starbucks');
   addMoment(state, 'skill', `${source.name} 发动「中杯是大杯」`);
   addLog(state, `${source.name} 发动「中杯是大杯」（${reason}）：摸 1 张牌且下次攻击伤害 +1！`, 'skill');
   drawCards(state, source, 1);
@@ -291,9 +312,9 @@ function triggerStarbucksSkill(state: GameState, source: PlayerState | undefined
 
 function checkNeteaseEmptyHand(state: GameState): void {
   for (const p of state.players) {
-    if (p.alive && p.characterId === 'netease' && !p.used.netease && p.hand.length === 0) {
+    if (p.alive && hasHero(p, 'netease') && !p.used.netease && p.hand.length === 0) {
       p.used.netease = true;
-      triggerSkillFx(state, p, '深夜网抑');
+      triggerSkillFx(state, p, '深夜网抑', 'netease');
       addMoment(state, 'skill', `${p.name} 发动「深夜网抑」`);
       addLog(state, `${p.name} 空城触发「深夜网抑」：立刻摸 2 张牌！`, 'skill');
       drawCards(state, p, 2);
@@ -312,11 +333,11 @@ function giveHandCard(
 ): void {
   to.hand.push(card);
   const cur = currentPlayer(state);
-  if (to.id === cur.id && to.characterId === 'pdd' && !to.used.pdd) {
+  if (to.id === cur.id && hasHero(to, 'pdd') && !to.used.pdd) {
     to.used.pdd = true;
     addLog(state, `${to.name} 发动「帮我砍一刀」：额外摸 1 张牌！`, 'skill');
     addMoment(state, 'skill', `${to.name} 发动「帮我砍一刀」`);
-    triggerSkillFx(state, to, '帮我砍一刀');
+    triggerSkillFx(state, to, '帮我砍一刀', 'pdd');
     drawCards(state, to, 1);
   }
 }
@@ -365,14 +386,23 @@ function eliminatePlayer(state: GameState, targetId: string): void {
   checkGameOver(state);
 }
 
+function checkMelonDropEvent(state: GameState, source?: PlayerState): void {
+  if (state.worldEvent !== 'melon_drop' || state.worldEventUsed || !source || !source.alive) return;
+  state.worldEventUsed = true;
+  addLog(state, `【热搜·明星塌房大瓜】${source.name} 抢先吃瓜：立刻摸 2 张牌并 +1 热度！`, 'combo');
+  addMoment(state, 'combo', `${source.name} 抢先吃瓜摸 2 牌`);
+  drawCards(state, source, 2);
+  gainHeat(state, source, 1, '明星塌房大瓜');
+}
+
 function onDamageTaken(state: GameState, victim: PlayerState, sourceId: string, actual: number): void {
   if (!victim.alive || victim.koubei <= 0 || actual <= 0) return;
   const source = state.players.find((p) => p.id === sourceId);
 
   // 百度【竞价排名】：受伤害时顺走来源 1 张随机手牌（三国杀·反馈）
-  if (victim.characterId === 'baidu' && !victim.used.baidu && source && source.id !== victim.id) {
+  if (hasHero(victim, 'baidu') && !victim.used.baidu && source && source.id !== victim.id) {
     victim.used.baidu = true;
-    triggerSkillFx(state, victim, '竞价排名');
+    triggerSkillFx(state, victim, '竞价排名', 'baidu');
     addMoment(state, 'skill', `${victim.name} 发动「竞价排名」`);
     if (source.alive && source.hand.length > 0) {
       const idx = Math.floor(randFloat(state) * source.hand.length);
@@ -392,9 +422,9 @@ function onDamageTaken(state: GameState, victim: PlayerState, sourceId: string, 
   }
 
   // 蜜雪【隔夜柠檬】：受伤卖血补牌
-  if (victim.characterId === 'mixue' && !victim.used.mixue) {
+  if (hasHero(victim, 'mixue') && !victim.used.mixue) {
     victim.used.mixue = true;
-    triggerSkillFx(state, victim, '隔夜柠檬');
+    triggerSkillFx(state, victim, '隔夜柠檬', 'mixue');
     addMoment(state, 'skill', `${victim.name} 发动「隔夜柠檬」`);
     if (victim.hand.length >= 4) {
       drawCards(state, victim, 1);
@@ -410,9 +440,9 @@ function onDamageTaken(state: GameState, victim: PlayerState, sourceId: string, 
 function onCardsDiscarded(state: GameState, player: PlayerState, count: number): void {
   if (count <= 0 || !player.alive) return;
   // 阿里【向社会输送】：每轮首次弃牌阶段弃牌或被对手迫弃后，摸 1 张并 +1 热度
-  if (player.characterId === 'alibaba' && !player.used.alibaba) {
+  if (hasHero(player, 'alibaba') && !player.used.alibaba) {
     player.used.alibaba = true;
-    triggerSkillFx(state, player, '向社会输送');
+    triggerSkillFx(state, player, '向社会输送', 'alibaba');
     addMoment(state, 'skill', `${player.name} 发动「向社会输送」`);
     drawCards(state, player, 1);
     gainHeat(state, player, 1, '向社会输送');
@@ -442,6 +472,9 @@ function dealDirectDamage(state: GameState, target: PlayerState, amount: number,
   const actual = before - target.koubei;
   const src = state.players.find((p) => p.id === sourceId);
   if (src) src.damageDealt += actual;
+  if (actual > 0 && src && src.id !== target.id) {
+    checkMelonDropEvent(state, src);
+  }
   addLog(state, `${target.name} 掉了 ${actual} 点口碑，剩余 ${target.koubei}。`, 'damage');
   emitFx(state, {
     type: 'damage',
@@ -470,8 +503,10 @@ function healKoubei(
   fromHealCard: boolean
 ): number {
   if (!target.alive || amount <= 0) return 0;
+  const lieFlatBonus = fromHealCard && state.worldEvent === 'lie_flat' ? 1 : 0;
+  const effectiveAmount = amount + lieFlatBonus;
   const before = target.koubei;
-  target.koubei = Math.min(target.maxKoubei, target.koubei + amount);
+  target.koubei = Math.min(target.maxKoubei, target.koubei + effectiveAmount);
   const gained = target.koubei - before;
   if (gained > 0) {
     addLog(state, `${target.name} 回复了 ${gained} 点口碑（当前 ${target.koubei}）。`, 'heal');
@@ -482,23 +517,27 @@ function healKoubei(
       defId: '',
       amount: gained,
     });
-    if (fromHealCard && target.characterId === 'luckin' && !target.used.luckin) {
+    if (fromHealCard && hasHero(target, 'luckin') && !target.used.luckin) {
       target.used.luckin = true;
       addLog(state, `${target.name} 发动「9块9」：额外摸 1 张牌！`, 'skill');
       addMoment(state, 'skill', `${target.name} 发动「9块9」`);
-      triggerSkillFx(state, target, '9块9');
+      triggerSkillFx(state, target, '9块9', 'luckin');
       drawCards(state, target, 1);
     }
+  }
+  if (lieFlatBonus > 0 && before + effectiveAmount > target.maxKoubei) {
+    addLog(state, `【热搜·佛系躺平】溢出回复化作灵感：${target.name} 额外摸 1 张牌！`, 'skill');
+    drawCards(state, target, 1);
   }
   return gained;
 }
 
 function checkJdSkill(state: GameState, source: PlayerState, beneficiary: PlayerState): void {
-  if (source.alive && source.id !== beneficiary.id && source.characterId === 'jd' && !source.used.jd) {
+  if (source.alive && source.id !== beneficiary.id && hasHero(source, 'jd') && !source.used.jd) {
     source.used.jd = true;
     addLog(state, `${source.name} 发动「兄弟，有你」：额外摸 1 张牌！`, 'skill');
     addMoment(state, 'skill', `${source.name} 发动「兄弟，有你」`);
-    triggerSkillFx(state, source, '兄弟，有你');
+    triggerSkillFx(state, source, '兄弟，有你', 'jd');
     drawCards(state, source, 1);
   }
 }
@@ -515,6 +554,9 @@ function onTrickResolved(
   if (!['reaction', 'equip', 'legend', 'delayed'].includes(def.category) && !actor.used.trickHeat) {
     actor.used.trickHeat = true;
     gainHeat(state, actor, 1, '打出锦囊');
+    if (state.worldEvent === 'traffic_cap') {
+      gainHeat(state, actor, 1, '全网限流降热');
+    }
   }
   if (def.category === 'trick' || def.category === 'delayed') {
     state.lastTrick = defId;
@@ -530,7 +572,7 @@ function onTrickResolved(
     // 字节【信息茧房】：对口碑不低于自己的对手成功打出锦囊/延时牌，摸 1 张且令其下回合上限 -1
     if (
       actor.alive &&
-      actor.characterId === 'bytedance' &&
+      hasHero(actor, 'bytedance') &&
       !actor.used.bytedance &&
       target &&
       target.alive &&
@@ -539,7 +581,7 @@ function onTrickResolved(
     ) {
       actor.used.bytedance = true;
       target.tight = true;
-      triggerSkillFx(state, actor, '信息茧房');
+      triggerSkillFx(state, actor, '信息茧房', 'bytedance');
       addMoment(state, 'skill', `${actor.name} 发动「信息茧房」`);
       addLog(
         state,
@@ -549,11 +591,11 @@ function onTrickResolved(
       drawCards(state, actor, 1);
     }
   }
-  if (isDiscardTrick(defId) && actor.characterId === 'tencent' && !actor.used.tencent) {
+  if (isDiscardTrick(defId) && hasHero(actor, 'tencent') && !actor.used.tencent) {
     actor.used.tencent = true;
     addLog(state, `${actor.name} 发动「氪金变强」：额外摸 1 张牌！`, 'skill');
     addMoment(state, 'skill', `${actor.name} 发动「氪金变强」`);
-    triggerSkillFx(state, actor, '氪金变强');
+    triggerSkillFx(state, actor, '氪金变强', 'tencent');
     drawCards(state, actor, 1);
   }
   if (defId === '21') addMark(actor, 'late');
@@ -609,7 +651,7 @@ function getTrickReactionOptions(
     if (c.defId === '34') return target.hand.length >= 2;
     return false;
   });
-  const apple = singleTarget && target.characterId === 'apple' && !target.used.apple && target.hand.length >= 1;
+  const apple = singleTarget && hasHero(target, 'apple') && !target.used.apple && target.hand.length >= 1;
   const cloth = singleTarget && hasEquip(target, '39') && !target.used.cloth && target.hand.length >= 1;
   return { cards, apple, cloth };
 }
@@ -647,9 +689,13 @@ function resolveAttackStack(state: GameState, entry: StackEntry): void {
           source.attacksLeft += 1;
           addLog(state, `${source.name} 的「刀法精准」触发：本回合可再出 1 张攻击！`, 'skill');
         }
-        if (target.characterId === 's360' && !target.used.s360) {
+        if (hasHero(target, 's360') && !target.used.s360) {
           target.used.s360 = true;
-          triggerSkillFx(state, target, '高危预警');
+          triggerSkillFx(state, target, '高危预警', 's360');
+          drawCards(state, target, 1);
+        }
+        if (state.worldEvent === '315_night' && target.alive) {
+          addLog(state, `【热搜·315维权夜】${target.name} 成功闪避攻击，反手摸 1 张牌！`, 'skill');
           drawCards(state, target, 1);
         }
         triggerStarbucksSkill(state, source, '攻击被野性护甲闪避');
@@ -697,13 +743,13 @@ function resolveAttackStack(state: GameState, entry: StackEntry): void {
     dmg > 0 &&
     target.alive &&
     source.alive &&
-    source.characterId === 'meituan' &&
+    hasHero(source, 'meituan') &&
     !source.used.meituan &&
     target.hand.length > source.hand.length
   ) {
     source.used.meituan = true;
     dmg += 1;
-    triggerSkillFx(state, source, '大数据杀熟');
+    triggerSkillFx(state, source, '大数据杀熟', 'meituan');
     addMoment(state, 'skill', `${source.name} 发动「大数据杀熟」`);
     addLog(state, `${source.name} 发动「大数据杀熟」：目标手牌更多，本次伤害 +1！`, 'skill');
   }
@@ -716,6 +762,9 @@ function resolveAttackStack(state: GameState, entry: StackEntry): void {
 
     if (actual > 0) {
       source.damageDealt += actual;
+      if (source.id !== target.id) {
+        checkMelonDropEvent(state, source);
+      }
       if (entry.defId) state.cardFame[entry.defId] = (state.cardFame[entry.defId] ?? 0) + actual;
       emitFx(state, {
         type: 'damage',
@@ -748,7 +797,7 @@ function resolveAttackStack(state: GameState, entry: StackEntry): void {
       }
       if (entry.defId === '66' && target.heat > 0) {
         target.heat = Math.max(0, target.heat - 1);
-        addLog(state, `「科目三社死」社死现场：${target.name} 热度 -1（当前 ${target.heat}/6）！`, 'combo');
+        addLog(state, `「科目三社死」社死现场：${target.name} 热度 -1（当前 ${target.heat}/${state.heatMax}）！`, 'combo');
       }
 
       if (source.alive && currentPlayer(state).id === source.id) {
@@ -760,28 +809,28 @@ function resolveAttackStack(state: GameState, entry: StackEntry): void {
           source.used.leijunSword = true;
           gainHeat(state, source, 1, '连夜说服高管');
         }
-        if (source.characterId === 'huawei' && !source.used.huawei) {
+        if (hasHero(source, 'huawei') && !source.used.huawei) {
           source.used.huawei = true;
           gainHeat(state, source, 1, '哇声一片');
           addMoment(state, 'skill', `${source.name} 发动「哇声一片」`);
-          triggerSkillFx(state, source, '哇声一片');
+          triggerSkillFx(state, source, '哇声一片', 'huawei');
         }
-        if (source.characterId === 'xiaomi' && !source.used.xiaomi) {
+        if (hasHero(source, 'xiaomi') && !source.used.xiaomi) {
           source.used.xiaomi = true;
           const cnt = source.koubei <= minAliveKoubei(state) ? 2 : 1;
           addLog(state, `${source.name} 发动「不服就干」：摸 ${cnt} 张牌！`, 'skill');
           addMoment(state, 'skill', `${source.name} 发动「不服就干」`);
-          triggerSkillFx(state, source, '不服就干');
+          triggerSkillFx(state, source, '不服就干', 'xiaomi');
           drawCards(state, source, cnt);
         }
         if (
-          source.characterId === 'nvidia' &&
+          hasHero(source, 'nvidia') &&
           !source.used.nvidia &&
           (before >= target.maxKoubei || target.hand.length >= 3)
         ) {
           source.used.nvidia = true;
           target.tight = true;
-          triggerSkillFx(state, source, '老黄刀法');
+          triggerSkillFx(state, source, '老黄刀法', 'nvidia');
           addMoment(state, 'skill', `${source.name} 发动「老黄刀法」`);
           addLog(state, `${source.name} 发动「老黄刀法」：精准阉割，摸 1 张牌且令 ${target.name} 下回合手牌上限 -1！`, 'skill');
           drawCards(state, source, 1);
@@ -1105,9 +1154,9 @@ function resolveWanjianStack(state: GameState, entry: StackEntry): void {
       if (isRed && judge) {
         addLog(state, `${target.name}「野性护甲」判定红牌 ${judge.suit}${formatRank(judge.rank)}，闪过水军万箭齐发！`, 'skill');
         emitFx(state, { type: 'block', sourceId: target.id, targetId: target.id, defId: '61', amount: 0, label: '野性护甲' });
-        if (target.characterId === 's360' && !target.used.s360) {
+        if (hasHero(target, 's360') && !target.used.s360) {
           target.used.s360 = true;
-          triggerSkillFx(state, target, '高危预警');
+          triggerSkillFx(state, target, '高危预警', 's360');
           drawCards(state, target, 1);
         }
         entry.index += 1;
@@ -1883,11 +1932,15 @@ function resolveWindowAction(state: GameState, action: Extract<GameAction, { typ
         addLog(state, `${actor.name} 掏出「老干妈·国民下饭神盾」：两勺辣酱回 1 点口碑！`, 'heal');
         healKoubei(state, actor, 1, false);
       }
-      if (actor.characterId === 's360' && !actor.used.s360) {
+      if (hasHero(actor, 's360') && !actor.used.s360) {
         actor.used.s360 = true;
         addLog(state, `${actor.name} 发动「高危预警」：防御成功摸 1 张牌！`, 'skill');
         addMoment(state, 'skill', `${actor.name} 发动「高危预警」`);
-        triggerSkillFx(state, actor, '高危预警');
+        triggerSkillFx(state, actor, '高危预警', 's360');
+        drawCards(state, actor, 1);
+      }
+      if (state.worldEvent === '315_night' && actor.alive) {
+        addLog(state, `【热搜·315维权夜】${actor.name} 挡住攻击反手摸 1 张牌！`, 'skill');
         drawCards(state, actor, 1);
       }
       triggerStarbucksSkill(state, attacker, '攻击被闪避');
@@ -1900,9 +1953,9 @@ function resolveWindowAction(state: GameState, action: Extract<GameAction, { typ
         state.stack.push(createStack('discard1', { sourceId: actor.id, stage: 'forced' }));
       }
       // 特斯拉【刹车失灵】：被防御牌挡住时，令对方弃 1 牌或无牌掉 1 口碑
-      if (attacker && attacker.alive && attacker.characterId === 'tesla' && !attacker.used.tesla) {
+      if (attacker && attacker.alive && hasHero(attacker, 'tesla') && !attacker.used.tesla) {
         attacker.used.tesla = true;
-        triggerSkillFx(state, attacker, '刹车失灵');
+        triggerSkillFx(state, attacker, '刹车失灵', 'tesla');
         addMoment(state, 'skill', `${attacker.name} 发动「刹车失灵」`);
         if (actor.alive && actor.hand.length > 0) {
           addLog(state, `${attacker.name} 发动「刹车失灵」：${actor.name} 须再弃 1 张手牌！`, 'skill');
@@ -1962,9 +2015,9 @@ function resolveWindowAction(state: GameState, action: Extract<GameAction, { typ
       if (card.defId === '67' && actor.koubei <= 2) {
         healKoubei(state, actor, 1, false);
       }
-      if (actor.characterId === 's360' && !actor.used.s360) {
+      if (hasHero(actor, 's360') && !actor.used.s360) {
         actor.used.s360 = true;
-        triggerSkillFx(state, actor, '高危预警');
+        triggerSkillFx(state, actor, '高危预警', 's360');
         drawCards(state, actor, 1);
       }
       top.index += 1;
@@ -1997,9 +2050,9 @@ function resolveWindowAction(state: GameState, action: Extract<GameAction, { typ
       if (card.defId === '67' && actor.koubei <= 2) {
         healKoubei(state, actor, 1, false);
       }
-      if (actor.characterId === 's360' && !actor.used.s360) {
+      if (hasHero(actor, 's360') && !actor.used.s360) {
         actor.used.s360 = true;
-        triggerSkillFx(state, actor, '高危预警');
+        triggerSkillFx(state, actor, '高危预警', 's360');
         drawCards(state, actor, 1);
       }
       top.index += 1;
@@ -2068,7 +2121,7 @@ function resolveWindowAction(state: GameState, action: Extract<GameAction, { typ
       actor.used.apple = true;
       addLog(state, `${actor.name} 发动「信仰护体」，弃牌令锦囊无效！`, 'skill');
       addMoment(state, 'skill', `${actor.name} 发动「信仰护体」`);
-      triggerSkillFx(state, actor, '信仰护体');
+      triggerSkillFx(state, actor, '信仰护体', 'apple');
       emitFx(state, { type: 'block', sourceId: actor.id, targetId: actor.id, defId: '03', amount: 0, label: '信仰护体' });
       triggerStarbucksSkill(state, source, '锦囊被信仰护体无效');
       state.stack.pop();
@@ -2631,7 +2684,9 @@ function resolveStartDelayedAndDraw(state: GameState, player: PlayerState): void
   }
   player.delayed = remaining;
 
-  const baseDraw = player.skipDraw ? 0 : Math.max(0, 2 - player.drawMod);
+  const modeBaseDraw = state.mode === 'blitz' ? 3 : 2;
+  const eventDrawBonus = state.worldEvent === 'double_11' ? 1 : 0;
+  const baseDraw = player.skipDraw ? 0 : Math.max(0, modeBaseDraw + eventDrawBonus - player.drawMod);
   const drawCount = Math.max(0, baseDraw + countEquip(player, '38') + delayedDrawBonus);
   player.drawMod = 0;
   if (player.bonusDraw > 0) {
@@ -2696,9 +2751,29 @@ function resolveBeat99(state: GameState, player: PlayerState): void {
 function startNewRound(state: GameState): void {
   state.round += 1;
   state.lastTrick = '';
+  state.worldEventUsed = false;
   for (const p of state.players) {
     p.heatGained = 0;
     p.used = {};
+  }
+  const shouldTriggerEvent =
+    state.mode === 'blitz' ? state.round >= 1 : state.round >= 2 && state.round % 2 === 0;
+  if (shouldTriggerEvent) {
+    const nextEvent = pickNextWorldEvent(randFloat(state), state.worldEvent);
+    state.worldEvent = nextEvent;
+    const ev = getWorldEventDef(nextEvent);
+    if (ev) {
+      addLog(state, `【全网热搜·${ev.title}】${ev.summary}`, 'combo');
+      addMoment(state, 'combo', `全网热搜：${ev.title}`);
+      emitFx(state, {
+        type: 'combo',
+        sourceId: currentPlayer(state).id,
+        targetId: currentPlayer(state).id,
+        defId: '',
+        amount: 0,
+        label: `热搜·${ev.title}`,
+      });
+    }
   }
 }
 
@@ -2720,6 +2795,8 @@ function startTurn(state: GameState): void {
   player.skipDraw = false;
   player.noAttack = false;
   player.pierce = false;
+  player.recastUsedThisTurn = false;
+  player.heatDrawUsedThisTurn = false;
   player.used.knife = false;
   player.used.crossbowEquip = false;
   if (player.emo === 1) {
@@ -2728,7 +2805,10 @@ function startTurn(state: GameState): void {
     addLog(state, `${player.name} 陷入网抑云：少摸 1 张且本回合不能主动出锦囊。`);
   }
   player.marks = player.marks.filter((m) => m.startsWith('done:'));
-  player.attacksLeft = 1 + (hasEquip(player, '60') ? 1 : 0);
+  player.attacksLeft =
+    1 +
+    (hasEquip(player, '60') ? 1 : 0) +
+    (state.worldEvent === 'layoff_winter' ? 1 : 0);
   player.used.xiaomi = false;
   player.used.pdd = false;
   player.used.attackHeat = false;
@@ -2791,7 +2871,7 @@ export function canPlayCard(state: GameState, cardUid: string): boolean {
   if (def.category === 'defense' || def.category === 'reaction') return false;
   if (def.category === 'attack' && (player.attacksLeft <= 0 || player.noAttack)) return false;
   if (player.emo === 2 && (def.category === 'trick' || def.category === 'delayed')) return false;
-  if (def.basic && def.category === 'heal' && player.koubei >= player.maxKoubei) return false;
+  if (def.basic && def.category === 'heal' && player.koubei >= player.maxKoubei && state.worldEvent !== 'lie_flat') return false;
   const cost = getCardPlayCost(player, def.id);
   if (player.hand.length < cost + 1) return false;
   if (needsTarget(def.id) && getValidTargets(state, cardUid).length === 0) return false;
@@ -2801,7 +2881,115 @@ export function canPlayCard(state: GameState, cardUid: string): boolean {
 export function canExchangeLegend(state: GameState): boolean {
   if (state.over || state.window || state.phase !== 'play') return false;
   const player = currentPlayer(state);
-  return player.alive && player.heat >= 6 && !player.legendUsed && state.legends.length > 0 && player.playsThisTurn < 12;
+  return (
+    player.alive &&
+    player.heat >= (state.heatMax || 6) &&
+    !player.legendUsed &&
+    state.legends.length > 0 &&
+    player.playsThisTurn < 12
+  );
+}
+
+export function canMulligan(state: GameState): boolean {
+  if (state.over || state.window || state.phase !== 'play') return false;
+  const player = currentPlayer(state);
+  return (
+    player.alive &&
+    player.human &&
+    state.round === 1 &&
+    player.mulligansLeft > 0 &&
+    player.playsThisTurn === 0 &&
+    !player.recastUsedThisTurn &&
+    !player.heatDrawUsedThisTurn &&
+    player.hand.length > 0
+  );
+}
+
+export function canRecast(state: GameState, uid?: string): boolean {
+  if (state.over || state.window || state.phase !== 'play') return false;
+  const player = currentPlayer(state);
+  if (!player.alive || player.recastUsedThisTurn || player.playsThisTurn >= 12) return false;
+  if (uid) {
+    const card = player.hand.find((c) => c.uid === uid);
+    if (!card) return false;
+    return getCardDef(card.defId).category !== 'legend';
+  }
+  return player.hand.some((c) => getCardDef(c.defId).category !== 'legend');
+}
+
+export function canHeatDraw(state: GameState): boolean {
+  if (state.over || state.window || state.phase !== 'play') return false;
+  const player = currentPlayer(state);
+  return (
+    player.alive &&
+    !player.heatDrawUsedThisTurn &&
+    player.heat >= 2 &&
+    player.playsThisTurn < 12
+  );
+}
+
+export function previewAttackOutcome(
+  state: GameState,
+  attackerId: string,
+  targetId: string,
+  defId: string
+): AttackPreview | null {
+  const def = getCardDef(defId);
+  if (def.category !== 'attack') return null;
+  const attacker = state.players.find((p) => p.id === attackerId);
+  const target = state.players.find((p) => p.id === targetId);
+  if (!attacker || !target || !target.alive) return null;
+
+  let dmg = def.id === '12' ? 2 : 1;
+  const notes: string[] = [];
+
+  if (def.id === '50' && target.hand.length >= 4) {
+    dmg = 2;
+    notes.push('富哥背刺');
+  }
+  if (def.id === '64' && (target.equips.length > 0 || target.koubei >= target.maxKoubei)) {
+    dmg = 2;
+    notes.push('酱香重击');
+  }
+  if (attacker.attackBonus > 0) {
+    dmg += attacker.attackBonus;
+    notes.push(`蓄力+${attacker.attackBonus}`);
+  }
+  if (attacker.extraDmgTurn > 0) {
+    dmg += attacker.extraDmgTurn;
+  }
+  if (hasHero(attacker, 'meituan') && !attacker.used.meituan && target.hand.length > attacker.hand.length) {
+    dmg += 1;
+    notes.push('杀熟+1');
+  }
+  if (state.worldEvent === '315_night') {
+    dmg += 1;
+    notes.push('315+1');
+  }
+  if (state.worldEvent === 'traffic_cap') {
+    const maxHeat = Math.max(0, ...alivePlayers(state).map((p) => p.heat));
+    if (maxHeat > 0 && target.heat === maxHeat) {
+      dmg += 1;
+      notes.push('限流+1');
+    }
+  }
+
+  const unblockable =
+    attacker.pierce || (def.id === '66' && attacker.koubei < target.koubei);
+  const ignoresArmor = hasEquip(attacker, '74') && hasEquip(target, '61');
+  const breaksEquip = def.id === '48' && target.equips.length > 0;
+
+  if (unblockable) notes.push('不可防御');
+  if (breaksEquip) notes.push('先拆装备');
+  if (ignoresArmor) notes.push('无视护甲');
+
+  return {
+    expectedDamage: dmg,
+    unblockable,
+    ignoresArmor,
+    breaksEquip,
+    notes,
+  };
 }
 
 function combinations(items: string[], k: number): (string[] | undefined)[] {
@@ -2882,7 +3070,7 @@ export function getLegalActions(state: GameState): GameAction[] {
   if (!player.alive) return [];
 
   if (state.phase === 'discard') {
-    const need = discardNeeded(player);
+    const need = discardNeeded(player, state);
     if (need <= 0) return [];
     return [{ type: 'discard', uids: player.hand.slice(0, need).map((c) => c.uid) }];
   }
@@ -2891,6 +3079,15 @@ export function getLegalActions(state: GameState): GameAction[] {
 
   const actions: GameAction[] = [{ type: 'end' }];
   if (canExchangeLegend(state)) actions.push({ type: 'heat' });
+  if (canMulligan(state)) actions.push({ type: 'mulligan' });
+  if (canHeatDraw(state)) actions.push({ type: 'heatDraw' });
+  if (canRecast(state)) {
+    for (const card of player.hand) {
+      if (getCardDef(card.defId).category !== 'legend') {
+        actions.push({ type: 'recast', uid: card.uid });
+      }
+    }
+  }
   if (player.playsThisTurn >= 12) return actions;
 
   for (const card of player.hand) {
@@ -2932,9 +3129,9 @@ function executeCardPlay(
   );
 
   // 肯德基【V我五十】：每轮 1 次，出牌阶段打出第 2 张非基础品牌牌时摸 1 张，并令手牌最多对手弃 1 牌（多 >=2 张改为顺走）
-  if (actor.characterId === 'kfc' && !actor.used.kfc && actor.brandPlaysThisTurn === 2 && def.category !== 'legend') {
+  if (hasHero(actor, 'kfc') && !actor.used.kfc && actor.brandPlaysThisTurn === 2 && def.category !== 'legend') {
     actor.used.kfc = true;
-    triggerSkillFx(state, actor, 'V我五十');
+    triggerSkillFx(state, actor, 'V我五十', 'kfc');
     addMoment(state, 'skill', `${actor.name} 发动「V我五十」`);
     drawCards(state, actor, 1);
     const richOpps = aliveOthers(state, actor.id)
@@ -3009,6 +3206,17 @@ function executeCardPlay(
     if (actor.extraDmgTurn > 0) {
       dmg += actor.extraDmgTurn;
     }
+    if (state.worldEvent === '315_night') {
+      dmg += 1;
+      addLog(state, `【热搜·315维权夜】火药味升级：本次攻击伤害 +1！`, 'combo');
+    }
+    if (state.worldEvent === 'traffic_cap' && targetPlayer) {
+      const maxHeat = Math.max(0, ...alivePlayers(state).map((p) => p.heat));
+      if (maxHeat > 0 && targetPlayer.heat === maxHeat) {
+        dmg += 1;
+        addLog(state, `【热搜·全网限流】枪打出头鸟（热度最高）：对 ${targetPlayer.name} 伤害 +1！`, 'combo');
+      }
+    }
     let pierce = actor.pierce;
     actor.pierce = false;
     // 海底捞·科目三社死：口碑严格低于目标时不可防御
@@ -3068,7 +3276,7 @@ function applyActionMut(state: GameState, action: GameAction): void {
 
   if (action.type === 'discard') {
     if (state.phase !== 'discard') throw new Error('当前无需弃牌');
-    const need = discardNeeded(player);
+    const need = discardNeeded(player, state);
     if (action.uids.length !== need) throw new Error(`需要弃置 ${need} 张牌`);
     for (const uid of action.uids) {
       const removed = removeFromHand(player, uid);
@@ -3080,15 +3288,55 @@ function applyActionMut(state: GameState, action: GameAction): void {
     return;
   }
 
+  if (action.type === 'mulligan') {
+    if (!canMulligan(state)) throw new Error('当前无法使用手气卡');
+    const count = player.hand.length;
+    while (player.hand.length) {
+      const c = player.hand.pop();
+      if (c) state.deck.push(c);
+    }
+    shuffle(state, state.deck);
+    player.mulligansLeft -= 1;
+    drawCards(state, player, count, true);
+    addLog(
+      state,
+      `${player.name} 动用「手气卡」重换 ${count} 张起手牌（剩余 ${player.mulligansLeft} 次）！`,
+      'skill'
+    );
+    return;
+  }
+
+  if (action.type === 'recast') {
+    if (!canRecast(state, action.uid)) throw new Error('当前无法重铸该卡牌');
+    const removed = removeFromHand(player, action.uid);
+    if (!removed) throw new Error('手里没有这张牌');
+    player.recastUsedThisTurn = true;
+    sendToDiscard(state, removed);
+    addLog(state, `${player.name} 重铸「${getCardDef(removed.defId).name}」，换摸 1 张新牌。`, 'skill');
+    onCardsDiscarded(state, player, 1);
+    drawCards(state, player, 1, true);
+    return;
+  }
+
+  if (action.type === 'heatDraw') {
+    if (!canHeatDraw(state)) throw new Error('当前无法买热搜急抽');
+    player.heat -= 2;
+    player.heatDrawUsedThisTurn = true;
+    addLog(state, `${player.name} 消耗 2 点热度「买热搜急抽」，立刻摸 2 张牌！`, 'combo');
+    drawCards(state, player, 2);
+    return;
+  }
+
   if (action.type === 'heat') {
     if (!canExchangeLegend(state)) throw new Error('当前无法兑换传说');
-    player.heat -= 6;
+    const heatCost = state.heatMax || 6;
+    player.heat -= heatCost;
     player.legendUsed = true;
     const offered = [state.legends.pop(), state.legends.pop()].filter(
       (c): c is CardInstance => Boolean(c)
     );
-    addLog(state, `${player.name} 消耗 6 点热度兑换传说牌！`, 'legend');
-    addMoment(state, 'heat', `${player.name} 热度满 6 兑换传说`);
+    addLog(state, `${player.name} 消耗 ${heatCost} 点热度兑换传说牌！`, 'legend');
+    addMoment(state, 'heat', `${player.name} 热度满 ${heatCost} 兑换传说`);
     if (offered.length === 1) {
       activateLegend(state, player, offered[0]);
       return;
@@ -3172,9 +3420,9 @@ function advanceAutoSteps(state: GameState): void {
       }
       if (player.endStep === 2) {
         // 茅台【酱香护城河】：回合结束未出攻击牌则回 1 口碑（满血改为摸 1 牌并 +1 热度）
-        if (player.alive && player.characterId === 'moutai' && !player.used.moutai && player.attacksUsedThisTurn === 0) {
+        if (player.alive && hasHero(player, 'moutai') && !player.used.moutai && player.attacksUsedThisTurn === 0) {
           player.used.moutai = true;
-          triggerSkillFx(state, player, '酱香护城河');
+          triggerSkillFx(state, player, '酱香护城河', 'moutai');
           addMoment(state, 'skill', `${player.name} 发动「酱香护城河」`);
           if (player.koubei < player.maxKoubei) {
             addLog(state, `${player.name} 发动「酱香护城河」：本回合未出攻击，回复 1 点口碑！`, 'heal');
@@ -3184,6 +3432,10 @@ function advanceAutoSteps(state: GameState): void {
             drawCards(state, player, 1);
             gainHeat(state, player, 1, '酱香护城河');
           }
+        }
+        // 佛系躺平周末：满口碑结束回合 +1 热度
+        if (player.alive && state.worldEvent === 'lie_flat' && player.koubei >= player.maxKoubei) {
+          gainHeat(state, player, 1, '佛系躺平周末');
         }
         // 顺丰·次日达铁骑：回合结束摸 1 张牌
         if (player.alive && hasEquip(player, '75') && !player.used.sfExpress) {
@@ -3207,7 +3459,7 @@ function advanceAutoSteps(state: GameState): void {
     }
     if (state.phase === 'discard') {
       const player = currentPlayer(state);
-      if (!player.alive || discardNeeded(player) <= 0) {
+      if (!player.alive || discardNeeded(player, state) <= 0) {
         advanceNextTurn(state);
         continue;
       }
@@ -3234,16 +3486,28 @@ function ensureOpeningCard(state: GameState, player: PlayerState, defId: string)
   if (card) player.hand.push(card);
 }
 
-function createPlayer(id: string, characterId: string, human: boolean): PlayerState {
+function createPlayer(
+  id: string,
+  characterId: string,
+  human: boolean,
+  options: { secondaryCharacterId?: string; maxKoubeiOverride?: number } = {}
+): PlayerState {
   const hero = getHeroDef(characterId);
+  const secondary = options.secondaryCharacterId
+    ? getHeroDef(options.secondaryCharacterId)
+    : undefined;
+  const duoSynergy = Boolean(secondary && secondary.faction === hero.faction);
+  const maxHp = options.maxKoubeiOverride ?? hero.hp;
   return {
     id,
-    name: hero.name,
+    name: secondary ? `${hero.name}·${secondary.name}` : hero.name,
     human,
     characterId,
-    koubei: hero.hp,
-    maxKoubei: hero.hp,
-    heat: 0,
+    secondaryCharacterId: secondary?.id,
+    duoSynergy,
+    koubei: maxHp,
+    maxKoubei: maxHp,
+    heat: duoSynergy ? 1 : 0,
     hand: [],
     equips: [],
     delayed: [],
@@ -3266,6 +3530,9 @@ function createPlayer(id: string, characterId: string, human: boolean): PlayerSt
     tight: false,
     heatGained: 0,
     legendUsed: false,
+    mulligansLeft: human ? 2 : 0,
+    recastUsedThisTurn: false,
+    heatDrawUsedThisTurn: false,
     marks: [],
     used: {},
     endStep: 0,
@@ -3276,15 +3543,21 @@ function createPlayer(id: string, characterId: string, human: boolean): PlayerSt
 
 export interface CreateGameOptions {
   seed?: number;
+  mode?: GameMode;
   difficulty?: Difficulty;
   humanCharacterId?: string;
+  humanSecondaryCharacterId?: string;
   characterIds?: string[];
+  secondaryCharacterIds?: string[];
   tutorial?: boolean;
   aiOnly?: boolean;
 }
 
 export function createGame(options: CreateGameOptions = {}): GameState {
   const seed = options.seed ?? Math.floor(Date.now() % 1_000_000) + 7;
+  const mode: GameMode = options.mode ?? 'standard';
+  const heatMax = mode === 'blitz' ? 4 : 6;
+
   let picked = (options.characterIds ?? []).slice(0, 3);
   if (picked.length < 3) picked = draftHeroChoices(seed);
   if (options.humanCharacterId) {
@@ -3295,9 +3568,44 @@ export function createGame(options: CreateGameOptions = {}): GameState {
     picked = [options.humanCharacterId, ...others, ...pool].slice(0, 3);
   }
 
+  let secondaryPicked: (string | undefined)[] = [undefined, undefined, undefined];
+  if (mode === 'duo') {
+    const taken = new Set<string>(picked);
+    const presetSecondaries = options.secondaryCharacterIds ?? [];
+    const remainingPool = HEROES.map((h) => h.id).filter((id) => !taken.has(id));
+    // Deterministically shuffle remaining pool for AI secondary generals
+    let r = (seed ^ 0x5f3759df) || 1;
+    for (let i = remainingPool.length - 1; i > 0; i--) {
+      const step = nextRand(r);
+      r = step.rng;
+      const j = Math.floor(step.value * (i + 1));
+      const tmp = remainingPool[i];
+      remainingPool[i] = remainingPool[j];
+      remainingPool[j] = tmp;
+    }
+
+    const pickSecondary = (idx: number, preferred?: string): string => {
+      if (preferred && !taken.has(preferred) && HEROES.some((h) => h.id === preferred)) {
+        taken.add(preferred);
+        return preferred;
+      }
+      const nextId = remainingPool.find((id) => !taken.has(id)) ?? HEROES[0].id;
+      taken.add(nextId);
+      return nextId;
+    };
+
+    secondaryPicked = [
+      pickSecondary(0, options.humanSecondaryCharacterId ?? presetSecondaries[0]),
+      pickSecondary(1, presetSecondaries[1]),
+      pickSecondary(2, presetSecondaries[2]),
+    ];
+  }
+
   const state: GameState = {
     rng: seed || 1,
+    mode,
     difficulty: options.difficulty ?? 'normal',
+    heatMax,
     players: [],
     current: 0,
     deck: [],
@@ -3335,11 +3643,23 @@ export function createGame(options: CreateGameOptions = {}): GameState {
   shuffle(state, state.legends);
 
   picked.forEach((heroId, idx) => {
-    state.players.push(createPlayer(`p${idx}`, heroId, !options.aiOnly && idx === 0));
+    state.players.push(
+      createPlayer(`p${idx}`, heroId, !options.aiOnly && idx === 0, {
+        secondaryCharacterId: secondaryPicked[idx],
+        maxKoubeiOverride: mode === 'blitz' ? 3 : undefined,
+      })
+    );
   });
 
-  for (let i = 0; i < 4; i++) {
+  const openingHandSize = mode === 'blitz' ? 5 : 4;
+  for (let i = 0; i < openingHandSize; i++) {
     for (const pl of state.players) {
+      drawCards(state, pl, 1, true);
+    }
+  }
+  // 珠联璧合：双将同势力额外多摸 1 张起手牌
+  for (const pl of state.players) {
+    if (pl.duoSynergy) {
       drawCards(state, pl, 1, true);
     }
   }
@@ -3349,7 +3669,19 @@ export function createGame(options: CreateGameOptions = {}): GameState {
     ensureOpeningCard(state, state.players[0], '21');
   }
 
-  addLog(state, '三人开局，初始口碑 4 点。最后留存者加冕梗王！', 'system');
+  if (mode === 'duo') {
+    addLog(state, '【双将国战】主副双将同时生效！同势力触发「珠联璧合」（初始热度 +1、多摸 1 起手牌）。', 'system');
+    for (const pl of state.players) {
+      if (pl.duoSynergy) {
+        addLog(state, `${pl.name} 触发「珠联璧合」：初始热度 +1 且多摸 1 张起手牌！`, 'combo');
+      }
+    }
+  } else if (mode === 'blitz') {
+    addLog(state, '【热搜风暴】初始口碑 3 · 起手 5 牌 · 每回合摸 3 · 热度满 4 即可兑换传说！', 'system');
+  } else {
+    addLog(state, '三人开局，初始口碑 4 点。最后留存者加冕梗王！', 'system');
+  }
+
   advanceAutoSteps(state);
   return state;
 }

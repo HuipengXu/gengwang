@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, canPlayCard, handLimit, stepGame } from './engine';
+import {
+  canHeatDraw,
+  canMulligan,
+  canPlayCard,
+  canRecast,
+  createGame,
+  handLimit,
+  previewAttackOutcome,
+  stepGame,
+} from './engine';
 import { chooseAiAction } from './ai';
+import { createEmptyCareerStats, evaluateMatchRecord } from './stats';
 
 test('initializes 3-player game with 4 HP, 4 starting cards, and first player draws 2', () => {
   const state = createGame({ seed: 42, humanCharacterId: 'huawei', tutorial: false });
@@ -403,4 +413,186 @@ test('20 multi-seed AI matches covering all 20 brand heroes complete without dea
     assert.ok(state.winnerId, `Match seed=${2000 + i * 41} missing winner`);
   }
 });
+
+test('Duo mode (双将国战): same-faction 珠联璧合 bonus and dual passives fire simultaneously', () => {
+  const s = createGame({
+    seed: 901,
+    mode: 'duo',
+    humanCharacterId: 'huawei',
+    humanSecondaryCharacterId: 'xiaomi',
+    characterIds: ['huawei', 'baidu', 'mixue'],
+    tutorial: false,
+  });
+
+  // All 6 general slots must be distinct
+  const allHeroIds = s.players.flatMap((p) => [p.characterId, p.secondaryCharacterId]);
+  assert.equal(new Set(allHeroIds).size, 6, 'All 6 primary/secondary heroes must be unique');
+
+  // Huawei + Xiaomi are both tech faction -> 珠联璧合 (+1 initial heat, 5 opening + 2 draw = 7 cards)
+  assert.equal(s.players[0].duoSynergy, true);
+  assert.equal(s.players[0].heat, 1);
+  assert.equal(s.players[0].hand.length, 7);
+
+  // Clear p1's secondary hero to a non-stealing hero so Baidu/steal doesn't take Xiaomi's drawn card
+  s.players[1].characterId = 'tesla';
+  s.players[1].secondaryCharacterId = 'li';
+  // Attack hits opponent -> BOTH Huawei (+1 heat) and Xiaomi (+1 draw) trigger!
+  s.players[0].hand = [{ uid: 'duo-atk', defId: 'b1', suit: '♠', rank: 9 }];
+  s.players[1].hand = [];
+  const after = stepGame(s, { type: 'play', uid: 'duo-atk', targetId: 'p1' });
+  assert.equal(after.players[0].used.huawei, true, 'Primary general Huawei passive should trigger');
+  assert.equal(after.players[0].used.xiaomi, true, 'Secondary general Xiaomi passive should trigger');
+  assert.ok(after.players[0].hand.length >= 1, 'Xiaomi secondary passive should draw card(s)');
+  assert.equal(after.players[0].heat, 3, 'Initial 1 + attackHit 1 + Huawei 1 = 3 heat');
+});
+
+test('Blitz mode (热搜风暴): 3 HP, heatMax 4, round-1 world event, and 5+3 opening cards', () => {
+  const s = createGame({
+    seed: 902,
+    mode: 'blitz',
+    humanCharacterId: 'nvidia',
+    tutorial: false,
+  });
+  assert.equal(s.mode, 'blitz');
+  assert.equal(s.heatMax, 4);
+  assert.equal(s.players[0].koubei, 3);
+  assert.equal(s.players[0].maxKoubei, 3);
+  assert.ok(s.worldEvent, 'Blitz mode must activate a world event on Round 1');
+  const expectedBase = s.worldEvent === 'double_11' ? 9 : 8;
+  assert.equal(s.players[0].hand.length, expectedBase);
+});
+
+test('Hand controls: mulligan (手气卡), recast (重铸), and heatDraw (买热搜摸2)', () => {
+  const s = createGame({
+    seed: 903,
+    humanCharacterId: 'alibaba',
+    tutorial: false,
+  });
+  assert.equal(canMulligan(s), true);
+  const beforeCount = s.players[0].hand.length;
+  const s1 = stepGame(s, { type: 'mulligan' });
+  assert.equal(s1.players[0].mulligansLeft, 1);
+  assert.equal(s1.players[0].hand.length, beforeCount);
+
+  // Recast triggers discard + draw 1, and synergizes with Alibaba (+1 draw, +1 heat)
+  const recastTarget = s1.players[0].hand[0];
+  assert.equal(canRecast(s1, recastTarget.uid), true);
+  const s2 = stepGame(s1, { type: 'recast', uid: recastTarget.uid });
+  assert.equal(s2.players[0].recastUsedThisTurn, true);
+  assert.equal(canRecast(s2), false, 'Recast is once per turn');
+  assert.equal(canMulligan(s2), false, 'Mulligan disables after taking turn action');
+  assert.equal(s2.players[0].used.alibaba, true, 'Recast should trigger Alibaba discard synergy');
+  assert.equal(s2.players[0].hand.length, beforeCount + 1, 'Alibaba draws 1 extra on top of recast');
+
+  // heatDraw spends 2 heat to draw 2 cards (once per turn)
+  s2.players[0].heat = 3;
+  assert.equal(canHeatDraw(s2), true);
+  const beforeHeatDraw = s2.players[0].hand.length;
+  const s3 = stepGame(s2, { type: 'heatDraw' });
+  assert.equal(s3.players[0].heat, 1);
+  assert.equal(s3.players[0].hand.length, beforeHeatDraw + 2);
+  assert.equal(canHeatDraw(s3), false, 'heatDraw is once per turn');
+});
+
+test('World events and previewAttackOutcome calculate bonuses accurately', () => {
+  const s = createGame({
+    seed: 904,
+    humanCharacterId: 'meituan',
+    characterIds: ['meituan', 'huawei', 'xiaomi'],
+    tutorial: false,
+  });
+  s.worldEvent = '315_night';
+  s.players[0].hand = [{ uid: 'atk-50', defId: '50', suit: '♠', rank: 10 }];
+  s.players[1].hand = [
+    { uid: 'h1', defId: 'b1', suit: '♠', rank: 2 },
+    { uid: 'h2', defId: 'b1', suit: '♠', rank: 3 },
+    { uid: 'h3', defId: 'b1', suit: '♠', rank: 4 },
+    { uid: 'h4', defId: 'b1', suit: '♠', rank: 5 },
+  ];
+
+  // 雪糕刺客 (2 vs >=4 hand) + 美团杀熟 (+1 vs larger hand) + 315维权夜 (+1) = 4 dmg!
+  const preview = previewAttackOutcome(s, 'p0', 'p1', '50');
+  assert.ok(preview);
+  assert.equal(preview.expectedDamage, 4);
+  assert.ok(preview.notes.includes('富哥背刺'));
+  assert.ok(preview.notes.includes('杀熟+1'));
+  assert.ok(preview.notes.includes('315+1'));
+
+  // Test melon_drop first damage bonus
+  s.worldEvent = 'melon_drop';
+  s.worldEventUsed = false;
+  s.players[1].hand = [];
+  const afterMelon = stepGame(s, { type: 'play', uid: 'atk-50', targetId: 'p1' });
+  assert.equal(afterMelon.worldEventUsed, true);
+  assert.equal(afterMelon.players[0].hand.length, 2, 'Melon drop grants 2 cards on first damage');
+
+  // Test double_11 & layoff_winter handLimit modifiers
+  const sLimit = createGame({ seed: 905, humanCharacterId: 'huawei', tutorial: false });
+  sLimit.worldEvent = 'double_11';
+  assert.equal(handLimit(sLimit.players[0], sLimit), 5);
+  sLimit.worldEvent = 'layoff_winter';
+  assert.equal(handLimit(sLimit.players[0], sLimit), 3);
+});
+
+test('Career stats & achievements evaluate unlocked badges cleanly', () => {
+  const s = createGame({
+    seed: 906,
+    mode: 'duo',
+    difficulty: 'master',
+    humanCharacterId: 'huawei',
+    humanSecondaryCharacterId: 'xiaomi',
+    tutorial: false,
+  });
+  s.over = true;
+  s.winnerId = 'p0';
+  s.players[0].legendUsed = true;
+  s.players[0].koubei = s.players[0].maxKoubei;
+
+  const base = createEmptyCareerStats();
+  base.streak = 2;
+  const { next, newlyUnlocked } = evaluateMatchRecord(base, s);
+  const ids = newlyUnlocked.map((a) => a.id);
+  assert.equal(next.wins, 1);
+  assert.equal(next.streak, 3);
+  assert.equal(next.modeWins.duo, 1);
+  assert.equal(next.difficultyWins.master, 1);
+  assert.ok(ids.includes('first_win'));
+  assert.ok(ids.includes('legend_win'));
+  assert.ok(ids.includes('flawless'));
+  assert.ok(ids.includes('duo_master'));
+  assert.ok(ids.includes('master_slayer'));
+  assert.ok(ids.includes('streak_3'));
+});
+
+test('Master AI stress tests across Duo and Blitz modes complete cleanly without crash or deadlock', () => {
+  const configs: Array<{ mode: 'duo' | 'blitz'; seed: number }> = [
+    { mode: 'duo', seed: 3101 },
+    { mode: 'duo', seed: 3102 },
+    { mode: 'duo', seed: 3103 },
+    { mode: 'duo', seed: 3104 },
+    { mode: 'blitz', seed: 3201 },
+    { mode: 'blitz', seed: 3202 },
+    { mode: 'blitz', seed: 3203 },
+    { mode: 'blitz', seed: 3204 },
+  ];
+
+  for (const cfg of configs) {
+    let state = createGame({
+      seed: cfg.seed,
+      mode: cfg.mode,
+      difficulty: 'master',
+      aiOnly: true,
+    });
+    let steps = 0;
+    while (!state.over && steps < 900) {
+      const action = chooseAiAction(state);
+      assert.ok(action, `Master AI returned null in ${cfg.mode} seed=${cfg.seed} step=${steps}`);
+      state = stepGame(state, action);
+      steps += 1;
+    }
+    assert.equal(state.over, true, `${cfg.mode} seed=${cfg.seed} did not finish within 900 steps`);
+    assert.ok(state.winnerId);
+  }
+});
+
 

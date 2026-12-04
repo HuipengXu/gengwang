@@ -1,5 +1,15 @@
 import { getCardDef } from './cards';
-import { activeActorId, aliveOthers, currentPlayer, discardNeeded, getLegalActions, getPlayer } from './engine';
+import {
+  activeActorId,
+  aliveOthers,
+  alivePlayers,
+  currentPlayer,
+  discardNeeded,
+  getLegalActions,
+  getPlayer,
+  hasHero,
+  previewAttackOutcome,
+} from './engine';
 import type { CardInstance, GameAction, GameState } from './types';
 
 function cardKeepValue(card: CardInstance, state: GameState, playerId: string): number {
@@ -32,12 +42,17 @@ function cardKeepValue(card: CardInstance, state: GameState, playerId: string): 
 function chooseTargetScore(state: GameState, actorId: string, targetId: string): number {
   const target = getPlayer(state, targetId);
   const rookie = state.difficulty === 'rookie';
+  const master = state.difficulty === 'master';
   let score = 0;
   // Prioritize threats with high heat or low HP (finish them off)
-  score += target.heat * 8;
-  score += (5 - target.koubei) * (rookie ? 4 : 11);
-  score += target.equips.length * 5;
-  if (target.koubei === 1 && !rookie) score += 25;
+  score += target.heat * (master ? 11 : 8);
+  score += (5 - target.koubei) * (rookie ? 4 : master ? 15 : 11);
+  score += target.equips.length * (master ? 7 : 5);
+  if (target.koubei === 1 && !rookie) score += master ? 40 : 25;
+  if (state.worldEvent === 'traffic_cap') {
+    const maxHeat = Math.max(0, ...alivePlayers(state).map((p) => p.heat));
+    if (maxHeat > 0 && target.heat === maxHeat) score += master ? 22 : 12;
+  }
   if (target.id === actorId) score -= 100;
   return score;
 }
@@ -50,7 +65,7 @@ export function chooseAiAction(state: GameState): GameAction | null {
 
   // Discard phase: discard lowest-value cards
   if (!state.window && state.phase === 'discard') {
-    const need = discardNeeded(actor);
+    const need = discardNeeded(actor, state);
     const sorted = [...actor.hand].sort(
       (a, b) => cardKeepValue(a, state, actor.id) - cardKeepValue(b, state, actor.id)
     );
@@ -85,7 +100,7 @@ export function chooseAiAction(state: GameState): GameAction | null {
 
     if (win.tag === 'nvidia') {
       const block = legal.find((a) => a.type === 'window' && !a.pass);
-      if (block && (actor.koubei <= 2 || state.difficulty === 'normal')) return block;
+      if (block && (actor.koubei <= 2 || state.difficulty !== 'rookie')) return block;
       return legal.find((a) => a.type === 'window' && a.pass) ?? legal[0];
     }
 
@@ -134,7 +149,7 @@ export function chooseAiAction(state: GameState): GameAction | null {
 
     if (win.tag === 'react') {
       const nonPass = legal.filter((a) => a.type === 'window' && !a.pass);
-      if (nonPass.length && state.difficulty === 'normal') {
+      if (nonPass.length && state.difficulty !== 'rookie') {
         // Prefer Nanshan Lawsuit (52), Anti-Fraud (68), or free reaction 32/33 over discarding
         const freeReact = nonPass.find((a) => {
           if (a.type !== 'window' || a.option) return false;
@@ -142,7 +157,7 @@ export function chooseAiAction(state: GameState): GameAction | null {
           return card && (card.defId === '52' || card.defId === '68' || card.defId === '32' || card.defId === '33');
         });
         if (freeReact) return freeReact;
-        if (actor.hand.length >= 3) return nonPass[0];
+        if (actor.hand.length >= (state.difficulty === 'master' ? 2 : 3)) return nonPass[0];
       }
       return legal.find((a) => a.type === 'window' && a.pass) ?? legal[0];
     }
@@ -227,11 +242,51 @@ export function chooseAiAction(state: GameState): GameAction | null {
 
   // Main Play Phase
   const cur = currentPlayer(state);
+  const master = state.difficulty === 'master';
   const heatAction = legal.find((a) => a.type === 'heat');
   if (heatAction) return heatAction;
 
+  // Smart emergency heatDraw when low HP or empty-handed (save heat if near legend threshold)
+  const heatDrawAction = legal.find((a) => a.type === 'heatDraw');
+  if (
+    heatDrawAction &&
+    state.difficulty !== 'rookie' &&
+    cur.heat < state.heatMax - 1 &&
+    ((cur.koubei <= 2 && cur.hand.length <= 2) || (master && cur.hand.length <= 1))
+  ) {
+    return heatDrawAction;
+  }
+
   const playActions = legal.filter((a): a is Extract<GameAction, { type: 'play' }> => a.type === 'play');
-  if (!playActions.length) return { type: 'end' };
+  const recastActions = legal.filter(
+    (a): a is Extract<GameAction, { type: 'recast' }> => a.type === 'recast'
+  );
+
+  // Smart recast for master/normal when holding dead cards and no strong play
+  const pickSmartRecast = (): GameAction | null => {
+    if (!recastActions.length || state.difficulty === 'rookie') return null;
+    const candidate = recastActions
+      .map((a) => ({ action: a, card: cur.hand.find((c) => c.uid === a.uid) }))
+      .filter((x): x is { action: Extract<GameAction, { type: 'recast' }>; card: CardInstance } => Boolean(x.card))
+      .find(({ card }) => {
+        const def = getCardDef(card.defId);
+        if (def.basic && def.category === 'heal' && cur.koubei >= cur.maxKoubei && state.worldEvent !== 'lie_flat') {
+          return true;
+        }
+        if (def.category === 'equip' && cur.equips.some((e) => e.defId === def.id)) {
+          return true;
+        }
+        if (master && def.category === 'attack' && def.basic && cur.attacksLeft <= 0 && cur.hand.length >= 3) {
+          return true;
+        }
+        return false;
+      });
+    return candidate ? candidate.action : null;
+  };
+
+  if (!playActions.length) {
+    return pickSmartRecast() ?? { type: 'end' };
+  }
 
   let bestAction: GameAction = { type: 'end' };
   let bestScore = 0;
@@ -254,11 +309,19 @@ export function chooseAiAction(state: GameState): GameAction | null {
       );
       if (def.id === '69') {
         const woundedOpps = aliveOthers(state, cur.id).filter((o) => o.koubei < o.maxKoubei).length;
-        score = cur.koubei < cur.maxKoubei ? 72 + woundedOpps * 10 : cur.heat < 6 ? 44 : 18;
+        score = cur.koubei < cur.maxKoubei ? 72 + woundedOpps * 10 : cur.heat < state.heatMax ? 44 : 18;
       } else if (cur.koubei < cur.maxKoubei) {
         score = (cur.maxKoubei - cur.koubei) * 35 + (def.id === '53' && hasNegDelayed ? 40 : 25);
+        if (state.worldEvent === 'lie_flat') score += 12;
       } else {
-        score = def.id === '18' ? 28 : def.id === '53' && hasNegDelayed ? 55 : -10;
+        score =
+          state.worldEvent === 'lie_flat'
+            ? 38
+            : def.id === '18'
+              ? 28
+              : def.id === '53' && hasNegDelayed
+                ? 55
+                : -10;
       }
     } else if (def.category === 'trick') {
       if (def.id === '56' || def.id === '70') score = 76;
@@ -275,14 +338,17 @@ export function chooseAiAction(state: GameState): GameAction | null {
       else if (def.id === '31') score = cur.attacksLeft > 0 && cur.hand.length >= 4 ? 62 : -5;
       else if (def.id === '23') score = 20;
       else score = 56;
+      if (state.worldEvent === 'traffic_cap' && !cur.used.trickHeat) score += 12;
     } else if (def.category === 'delayed') {
       score = def.id === '36' ? 66 : def.id === '73' || def.id === '59' ? 66 : 54;
     } else if (def.category === 'attack') {
       score = def.id === '12' ? 78 : def.basic ? 46 : 68;
       if (cur.attackBonus > 0 || cur.extraDmgTurn > 0) score += 20;
       if (cur.pierce) score += 25;
+      if (state.worldEvent === 'melon_drop' && !state.worldEventUsed) score += master ? 26 : 14;
+      if (state.worldEvent === '315_night') score += 12;
       // Moutai prefers holding attack when injured if only weak basic attack is available
-      if (cur.characterId === 'moutai' && cur.koubei <= 2 && def.basic && cur.attacksUsedThisTurn === 0) {
+      if (hasHero(cur, 'moutai') && cur.koubei <= 2 && def.basic && cur.attacksUsedThisTurn === 0) {
         score -= 42;
       }
     }
@@ -300,15 +366,23 @@ export function chooseAiAction(state: GameState): GameAction | null {
         if (def.id === '66' && (cur.koubei < tgt.koubei || tgt.heat >= 3)) score += 26;
         if (def.id === '54' && (tgt.equips.length > 0 || tgt.heat >= 4)) score += 26;
         if (def.id === '55' && tgt.heat >= 4) score += 32;
-        if (cur.characterId === 'meituan' && def.category === 'attack' && tgt.hand.length > cur.hand.length) {
+        if (hasHero(cur, 'meituan') && def.category === 'attack' && tgt.hand.length > cur.hand.length) {
           score += 22;
         }
         if (
-          cur.characterId === 'nvidia' &&
+          hasHero(cur, 'nvidia') &&
           def.category === 'attack' &&
           (tgt.koubei >= tgt.maxKoubei || tgt.hand.length >= 3)
         ) {
           score += 20;
+        }
+        if (master && def.category === 'attack') {
+          const preview = previewAttackOutcome(state, cur.id, act.targetId, def.id);
+          if (preview) {
+            if (preview.expectedDamage >= tgt.koubei) score += 45;
+            if (preview.unblockable) score += 18;
+            if (preview.ignoresArmor) score += 14;
+          }
         }
       }
     }
@@ -329,6 +403,11 @@ export function chooseAiAction(state: GameState): GameAction | null {
       bestScore = score;
       bestAction = act;
     }
+  }
+
+  if (bestAction.type === 'end') {
+    const recast = pickSmartRecast();
+    if (recast) return recast;
   }
 
   return bestAction;

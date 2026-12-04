@@ -1,42 +1,94 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleTable } from './components/BattleTable';
+import { CareerStatsModal } from './components/CareerStatsModal';
 import { CodexModal } from './components/CodexModal';
 import { HeroDraftScreen } from './components/HeroDraftScreen';
 import { TitleScreen } from './components/TitleScreen';
 import { chooseAiAction } from './game/ai';
 import { activeActorId, createGame, draftHeroChoices, stepGame } from './game/engine';
 import { soundEngine } from './game/sound';
-import type { Difficulty, GameAction, GameState, Pace } from './game/types';
+import {
+  evaluateMatchRecord,
+  loadCareerStats,
+  saveCareerStats,
+  type AchievementDef,
+  type CareerStats,
+} from './game/stats';
+import type { Difficulty, GameAction, GameMode, GameState, Pace } from './game/types';
 
 type ScreenMode = 'title' | 'draft' | 'playing';
 
-function isAutostartRequested(): boolean {
-  if (typeof window === 'undefined') return false;
-  return new URLSearchParams(window.location.search).get('autostart') === '1';
+function parseUrlParams(): { autostart: boolean; mode: GameMode } {
+  if (typeof window === 'undefined') return { autostart: false, mode: 'standard' };
+  const params = new URLSearchParams(window.location.search);
+  const rawMode = params.get('mode');
+  const mode: GameMode =
+    rawMode === 'duo' || rawMode === 'blitz' ? rawMode : 'standard';
+  return {
+    autostart: params.get('autostart') === '1',
+    mode,
+  };
 }
 
 export default function App() {
+  const initialUrl = parseUrlParams();
+  const [mode, setMode] = useState<GameMode>(initialUrl.mode);
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
   const [pace, setPace] = useState<Pace>('slow');
   const [muted, setMuted] = useState(false);
   const [codexOpen, setCodexOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [draftSeed, setDraftSeed] = useState(() => Math.floor(Date.now() % 100000) + 17);
   const [draftChoices, setDraftChoices] = useState<string[]>(() => draftHeroChoices(draftSeed));
 
+  const [careerStats, setCareerStats] = useState<CareerStats>(() => loadCareerStats());
+  const [newlyUnlocked, setNewlyUnlocked] = useState<AchievementDef[]>([]);
+  const lastRecordedMatchRef = useRef<number | null>(null);
+  const [lastMatchSetup, setLastMatchSetup] = useState<{
+    heroId: string;
+    secondaryHeroId?: string;
+    mode: GameMode;
+    difficulty: Difficulty;
+  } | null>(
+    initialUrl.autostart
+      ? {
+          heroId: 'huawei',
+          secondaryHeroId: initialUrl.mode === 'duo' ? 'xiaomi' : undefined,
+          mode: initialUrl.mode,
+          difficulty: 'normal',
+        }
+      : null
+  );
+
   const [screen, setScreen] = useState<ScreenMode>(() =>
-    isAutostartRequested() ? 'playing' : 'title'
+    initialUrl.autostart ? 'playing' : 'title'
   );
   const [gameState, setGameState] = useState<GameState | null>(() =>
-    isAutostartRequested()
+    initialUrl.autostart
       ? createGame({
           seed: 202604,
+          mode: initialUrl.mode,
           difficulty: 'normal',
           humanCharacterId: 'huawei',
+          humanSecondaryCharacterId: initialUrl.mode === 'duo' ? 'xiaomi' : undefined,
           tutorial: false,
         })
       : null
   );
+
+  // Record career stats & achievements once per finished match
+  useEffect(() => {
+    if (!gameState || !gameState.over) return;
+    if (lastRecordedMatchRef.current === gameState.rng) return;
+    lastRecordedMatchRef.current = gameState.rng;
+    setCareerStats((prev) => {
+      const { next, newlyUnlocked: unlocked } = evaluateMatchRecord(prev, gameState);
+      saveCareerStats(next);
+      setNewlyUnlocked(unlocked);
+      return next;
+    });
+  }, [gameState]);
 
   // Mirror game state machine to document.body.dataset.state
   useEffect(() => {
@@ -56,6 +108,7 @@ export default function App() {
     setDraftSeed(nextSeed);
     setDraftChoices(draftHeroChoices(nextSeed));
     setPaused(false);
+    setNewlyUnlocked([]);
     setScreen('draft');
   }, []);
 
@@ -66,21 +119,47 @@ export default function App() {
   }, [draftSeed]);
 
   const handleSelectHero = useCallback(
-    (heroId: string) => {
+    (heroId: string, secondaryHeroId?: string) => {
       const seed = Math.floor(Date.now() % 1_000_000) + 31;
       const fresh = createGame({
         seed,
+        mode,
         difficulty,
         humanCharacterId: heroId,
+        humanSecondaryCharacterId: secondaryHeroId,
         characterIds: draftChoices,
         tutorial: difficulty === 'rookie',
       });
+      setLastMatchSetup({ heroId, secondaryHeroId, mode, difficulty });
+      setNewlyUnlocked([]);
+      lastRecordedMatchRef.current = null;
       setGameState(fresh);
       setPaused(false);
       setScreen('playing');
     },
-    [difficulty, draftChoices]
+    [mode, difficulty, draftChoices]
   );
+
+  const handleRematch = useCallback(() => {
+    if (!lastMatchSetup) {
+      handleEnterDraft();
+      return;
+    }
+    const seed = Math.floor(Date.now() % 1_000_000) + Math.floor(Math.random() * 991) + 7;
+    const fresh = createGame({
+      seed,
+      mode: lastMatchSetup.mode,
+      difficulty: lastMatchSetup.difficulty,
+      humanCharacterId: lastMatchSetup.heroId,
+      humanSecondaryCharacterId: lastMatchSetup.secondaryHeroId,
+      tutorial: lastMatchSetup.difficulty === 'rookie',
+    });
+    setNewlyUnlocked([]);
+    lastRecordedMatchRef.current = null;
+    setGameState(fresh);
+    setPaused(false);
+    setScreen('playing');
+  }, [lastMatchSetup, handleEnterDraft]);
 
   const handleAction = useCallback((action: GameAction) => {
     setGameState((prev) => {
@@ -123,6 +202,10 @@ export default function App() {
         if (e.key === 'Escape') setCodexOpen(false);
         return;
       }
+      if (statsOpen) {
+        if (e.key === 'Escape') setStatsOpen(false);
+        return;
+      }
       if (screen === 'title' && (e.key === 'Enter' || e.key === ' ')) {
         if (document.activeElement?.tagName !== 'BUTTON') {
           e.preventDefault();
@@ -141,11 +224,11 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, codexOpen, gameState, handleEnterDraft, handleToggleMute]);
+  }, [screen, codexOpen, statsOpen, gameState, handleEnterDraft, handleToggleMute]);
 
   // AI Turn Stepper — deliberately paced so players clearly see every opponent play & response
   useEffect(() => {
-    if (screen !== 'playing' || !gameState || gameState.over || paused || codexOpen) return;
+    if (screen !== 'playing' || !gameState || gameState.over || paused || codexOpen || statsOpen) return;
     const actor = activeActorId(gameState);
     if (actor === 'p0') return;
 
@@ -175,23 +258,28 @@ export default function App() {
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [screen, gameState, paused, codexOpen, pace]);
+  }, [screen, gameState, paused, codexOpen, statsOpen, pace]);
 
   return (
     <>
       {screen === 'title' && (
         <TitleScreen
+          mode={mode}
           difficulty={difficulty}
           pace={pace}
+          careerStats={careerStats}
+          onChangeMode={setMode}
           onChangeDifficulty={setDifficulty}
           onChangePace={setPace}
           onStart={handleEnterDraft}
           onOpenCodex={() => setCodexOpen(true)}
+          onOpenStats={() => setStatsOpen(true)}
         />
       )}
 
       {screen === 'draft' && (
         <HeroDraftScreen
+          mode={mode}
           heroIds={draftChoices}
           onSelectHero={handleSelectHero}
           onReroll={handleRerollDraft}
@@ -205,12 +293,14 @@ export default function App() {
           pace={pace}
           paused={paused}
           muted={muted}
+          newlyUnlockedAchievements={newlyUnlocked}
           onAction={handleAction}
           onTogglePause={() => setPaused((p) => !p)}
           onToggleMute={handleToggleMute}
           onTogglePace={() => setPace((p) => (p === 'fast' ? 'slow' : 'fast'))}
           onOpenCodex={() => setCodexOpen(true)}
           onDismissTutorial={handleDismissTutorial}
+          onRematch={handleRematch}
           onRestart={handleRestart}
           onReturnTitle={handleReturnTitle}
         />
@@ -220,6 +310,13 @@ export default function App() {
         <CodexModal
           onClose={() => setCodexOpen(false)}
           closeLabel={screen === 'playing' ? '返回牌桌' : '返回首页'}
+        />
+      )}
+
+      {statsOpen && (
+        <CareerStatsModal
+          stats={careerStats}
+          onClose={() => setStatsOpen(false)}
         />
       )}
     </>

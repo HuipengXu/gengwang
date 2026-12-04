@@ -1,21 +1,40 @@
 import React, { useState } from 'react';
 import { getCardDef } from '../game/cards';
-import type { CardDef, Difficulty, Pace } from '../game/types';
+import { GAME_MODES } from '../game/events';
+import { ACHIEVEMENTS, type CareerStats } from '../game/stats';
+import type { CardDef, Difficulty, GameMode, Pace } from '../game/types';
 import { ASSETS, CardInspectModal, SgsCardFace } from './SgsWidgets';
-import { BookOpen, Swords } from 'lucide-react';
+import { BookOpen, Swords, Trophy } from 'lucide-react';
 
 const SHOWCASE_IDS = ['44', '54', '50', '63'];
 
 export const TitleScreen: React.FC<{
+  mode: GameMode;
   difficulty: Difficulty;
   pace: Pace;
+  careerStats: CareerStats;
+  onChangeMode: (m: GameMode) => void;
   onChangeDifficulty: (d: Difficulty) => void;
   onChangePace: (p: Pace) => void;
   onStart: () => void;
   onOpenCodex: () => void;
-}> = ({ difficulty, pace, onChangeDifficulty, onChangePace, onStart, onOpenCodex }) => {
+  onOpenStats: () => void;
+}> = ({
+  mode,
+  difficulty,
+  pace,
+  careerStats,
+  onChangeMode,
+  onChangeDifficulty,
+  onChangePace,
+  onStart,
+  onOpenCodex,
+  onOpenStats,
+}) => {
   const [inspectCard, setInspectCard] = useState<CardDef | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const activeModeMeta = GAME_MODES.find((m) => m.id === mode) ?? GAME_MODES[0];
 
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-[#120d09] flex flex-col justify-between select-none">
@@ -30,7 +49,7 @@ export const TitleScreen: React.FC<{
         className="absolute inset-0 pointer-events-none"
         style={{
           background:
-            'linear-gradient(95deg, rgba(14,10,7,0.95) 0%, rgba(16,11,8,0.82) 44%, rgba(16,11,8,0.34) 76%, rgba(12,8,6,0.68) 100%)',
+            'linear-gradient(95deg, rgba(14,10,7,0.96) 0%, rgba(16,11,8,0.85) 48%, rgba(16,11,8,0.34) 78%, rgba(12,8,6,0.68) 100%)',
         }}
         aria-hidden="true"
       />
@@ -44,11 +63,11 @@ export const TitleScreen: React.FC<{
       />
 
       {/* Main Content Split: Left Negative-Space Lockup & Controls / Right Interactive Card Fan */}
-      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-6 sm:px-10 lg:px-14 py-10 flex flex-col lg:flex-row items-center justify-between gap-10">
-        {/* Left Region: Bespoke SVG Seal + Calligraphy Lockup + Actions */}
-        <div className="w-full lg:w-[48%] flex flex-col items-start">
+      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-6 sm:px-10 lg:px-14 py-8 flex flex-col lg:flex-row items-center justify-between gap-10">
+        {/* Left Region: Bespoke SVG Seal + Calligraphy Lockup + Mode Selector + Actions */}
+        <div className="w-full lg:w-[50%] flex flex-col items-start">
           {/* Custom Inline SVG Imperial Seal + Calligraphy Title Lockup */}
-          <div className="flex items-center gap-4 mb-4">
+          <div className="flex items-center gap-4 mb-3.5">
             <svg
               width="66"
               height="66"
@@ -96,7 +115,7 @@ export const TitleScreen: React.FC<{
             </svg>
 
             <div>
-              <h1 className="font-calligraphy text-5xl sm:text-6xl lg:text-[68px] leading-none text-[#ffefca] tracking-wider drop-shadow-[0_4px_18px_rgba(0,0,0,0.9)]">
+              <h1 className="font-calligraphy text-5xl sm:text-6xl lg:text-[66px] leading-none text-[#ffefca] tracking-wider drop-shadow-[0_4px_18px_rgba(0,0,0,0.9)]">
                 梗王争霸
               </h1>
               <p className="text-sm sm:text-base text-[#d9c196] mt-2 tracking-wide">
@@ -106,15 +125,62 @@ export const TitleScreen: React.FC<{
           </div>
 
           {/* Ornamental Gold Hairline Divider */}
-          <div className="w-72 h-px bg-gradient-to-r from-[#d4aa57] via-[#91703a] to-transparent my-4" />
+          <div className="w-80 h-px bg-gradient-to-r from-[#d4aa57] via-[#91703a] to-transparent my-3" />
+
+          {/* Battle Mode Selection Plaque (标准混战 / 双将国战 / 热搜风暴) */}
+          <div
+            className="grid grid-cols-3 gap-2.5 w-full max-w-lg mb-5"
+            role="radiogroup"
+            aria-label="对战模式"
+          >
+            {GAME_MODES.map((m) => {
+              const active = mode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onChangeMode(m.id)}
+                  className={`text-left px-3 py-2.5 rounded-lg border transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#2a1710]/95 border-[#f0c563] shadow-[0_0_20px_rgba(240,197,99,0.22)]'
+                      : 'bg-[#19110c]/85 border-[#5a4326] hover:border-[#a88246]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`font-calligraphy text-xl leading-none ${
+                        active ? 'text-[#ffefca]' : 'text-[#d4be94]'
+                      }`}
+                    >
+                      {m.title}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        active
+                          ? 'bg-[#9c201b] text-[#fff2d4] border border-[#f0c563]/60'
+                          : 'bg-[#261b12] text-[#a38b63]'
+                      }`}
+                    >
+                      {m.badge}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#bda374] mt-1.5 truncate">
+                    {m.subtitle}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
 
           {/* Primary & Secondary CTAs */}
-          <div className="flex flex-wrap items-center gap-3.5 mt-2 mb-6">
+          <div className="flex flex-wrap items-center gap-3 mb-5">
             <button
               type="button"
               data-start="true"
               onClick={onStart}
-              className="sgs-seal-btn px-8 py-3.5 rounded-lg text-lg font-bold tracking-[0.18em] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              className="sgs-seal-btn px-7 py-3.5 rounded-lg text-lg font-bold tracking-[0.18em] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
             >
               <Swords className="w-5 h-5 text-[#ffdf8c]" />
               <span>开始游戏</span>
@@ -123,16 +189,27 @@ export const TitleScreen: React.FC<{
             <button
               type="button"
               onClick={onOpenCodex}
-              className="sgs-bronze-btn px-6 py-3.5 rounded-lg text-base font-semibold tracking-wider flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              className="sgs-bronze-btn px-5 py-3.5 rounded-lg text-sm font-semibold tracking-wider flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <BookOpen className="w-4 h-4 text-[#e0b865]" />
               <span>典藏图鉴</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenStats}
+              className="sgs-bronze-btn px-4 py-3.5 rounded-lg text-sm font-semibold tracking-wider flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Trophy className="w-4 h-4 text-[#f0c563]" />
+              <span>
+                战绩勋章 {careerStats.unlockedIds.length}/{ACHIEVEMENTS.length}
+              </span>
             </button>
           </div>
 
           {/* Compact World-Matched Segmented Match Settings */}
           <div
-            className="flex flex-wrap items-center gap-4 text-xs"
+            className="flex flex-wrap items-center gap-3 text-xs"
             role="group"
             aria-label="对局设置"
           >
@@ -140,7 +217,7 @@ export const TitleScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => onChangeDifficulty('rookie')}
-                className={`px-3.5 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   difficulty === 'rookie'
                     ? 'bg-[#8f1f1a] text-[#fff2d4] shadow'
                     : 'text-[#bfa578] hover:text-[#f5e3be]'
@@ -151,7 +228,7 @@ export const TitleScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => onChangeDifficulty('normal')}
-                className={`px-3.5 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   difficulty === 'normal'
                     ? 'bg-[#8f1f1a] text-[#fff2d4] shadow'
                     : 'text-[#bfa578] hover:text-[#f5e3be]'
@@ -159,13 +236,24 @@ export const TitleScreen: React.FC<{
               >
                 正常对局
               </button>
+              <button
+                type="button"
+                onClick={() => onChangeDifficulty('master')}
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  difficulty === 'master'
+                    ? 'bg-[#8f1f1a] text-[#fff2d4] shadow'
+                    : 'text-[#bfa578] hover:text-[#f5e3be]'
+                }`}
+              >
+                高手博弈
+              </button>
             </div>
 
             <div className="flex items-center p-1 rounded-lg bg-[#1c140e]/90 border border-[#6e542e]">
               <button
                 type="button"
                 onClick={() => onChangePace('slow')}
-                className={`px-3.5 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   pace === 'slow'
                     ? 'bg-[#4f3922] text-[#ffebc2] border border-[#c89e52]'
                     : 'text-[#bfa578] hover:text-[#f5e3be] border border-transparent'
@@ -176,7 +264,7 @@ export const TitleScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => onChangePace('fast')}
-                className={`px-3.5 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   pace === 'fast'
                     ? 'bg-[#4f3922] text-[#ffebc2] border border-[#c89e52]'
                     : 'text-[#bfa578] hover:text-[#f5e3be] border border-transparent'
@@ -189,7 +277,7 @@ export const TitleScreen: React.FC<{
         </div>
 
         {/* Right Region: Interactive Three Kingdoms Signature Card Fan */}
-        <div className="w-full lg:w-[50%] flex flex-col items-center lg:items-end">
+        <div className="w-full lg:w-[48%] flex flex-col items-center lg:items-end">
           <div className="relative flex items-center justify-center py-6 px-2">
             {SHOWCASE_IDS.map((id, idx) => {
               const def = getCardDef(id);
@@ -222,14 +310,16 @@ export const TitleScreen: React.FC<{
             })}
           </div>
           <div className="text-xs text-[#d6bc8e]/90 tracking-wide mt-2">
-            点击任意名牌可放大赏析 · 传说牌需攒满 6 点热度兑换
+            点击任意名牌可放大赏析 · 内含 20 位品牌名将、72 张梗牌与 6 大全网热搜事件
           </div>
         </div>
       </main>
 
       {/* Bottom Safe-Margin Rule & Key Hint Strip */}
-      <footer className="relative z-10 px-6 py-4 text-center text-xs text-[#cbb48c]/90 tracking-wide">
-        三人明牌混战 · 初始口碑 4 · 起手 4 牌 · 每回合摸 2 · 热度满 6 换传说 · 按 Enter / Space 快捷开局
+      <footer className="relative z-10 px-6 py-3.5 text-center text-xs text-[#cbb48c]/90 tracking-wide">
+        <span className="text-[#ffd670] font-semibold mr-2">【{activeModeMeta.title}】</span>
+        <span>{activeModeMeta.rules}</span>
+        <span className="hidden sm:inline"> · 按 Enter / Space 快捷开局</span>
       </footer>
 
       <CardInspectModal
